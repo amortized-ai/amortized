@@ -1148,6 +1148,35 @@ class TestRetryEvalJob:
         assert new_job["config"]["num_records"] == 100
 
     @pytest.mark.asyncio
+    async def test_retry_keeps_sdg_preview_mode(self, client: httpx.AsyncClient) -> None:
+        # The clone strips mode along with num_records. An unchanged retry of a preview must
+        # stay a ~10-row preview, not run the full count; an override still wins.
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO jobs
+                       (id, type, status, config, request_config, created_at)
+                   VALUES ('sdg-preview', 'sdg', 'cancelled',
+                           '{"topic": "rfe", "num_records": 100, "mode": "preview"}'::jsonb,
+                           '{"topic": "rfe", "num_records": 100, "mode": "preview"}'::jsonb,
+                           now())"""
+            )
+        card = (await client.post("/api/v1/jobs/sdg-preview/retry/validate")).json()
+        assert card["config"]["mode"] == "preview"
+        assert card["config"]["num_records"] == 100
+        created = await client.post(
+            "/api/v1/jobs/sdg-preview/retry", json=card["retry_overrides"]
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["config"] == card["config"]
+
+        overridden = await client.post(
+            "/api/v1/jobs/sdg-preview/retry/validate", json={"mode": "create"}
+        )
+        assert overridden.json()["config"]["mode"] == "create"
+
+    @pytest.mark.asyncio
     async def test_retry_keeps_supported_legacy_sdg_configs(
         self, client: httpx.AsyncClient
     ) -> None:

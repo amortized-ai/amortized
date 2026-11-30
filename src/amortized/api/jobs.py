@@ -7,6 +7,7 @@ import re
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -957,11 +958,15 @@ class _RetryPlan:
     parent_job_id: str
     recipe: str
     user_id: str
+    # Non-fatal findings from prechecks (training's model-source check); the card shows them.
+    warnings: list[str] = dataclass_field(default_factory=list)
 
     async def prechecks(self, repo: Repository) -> list[str]:
         """Per-type validation, mirroring each create endpoint (SDG has none at this layer)."""
         if self.job_type == JobType.training:
-            return await _validate_training_data(self.config, self.parent_job_id, repo.conn)
+            errors = await _validate_training_data(self.config, self.parent_job_id, repo.conn)
+            model_errors, self.warnings = await _validate_model_source(self.config, repo.conn)
+            return [*errors, *model_errors]
         if self.job_type == JobType.eval:
             return await _eval_static_errors(self.config, self.parent_job_id, repo.conn)
         return []
@@ -1002,14 +1007,16 @@ async def _plan_retry(job_id: str, overrides: dict[str, Any] | None) -> _RetryPl
     source = snapshot if isinstance(snapshot, dict) and snapshot else job.get("config")
     config = mirror.clone(source, spec, overrides=overrides)
 
-    # SDG strips num_records as a non-recipe field (so the preview->full gate and
+    # SDG strips num_records and mode as non-recipe fields (so the preview->full gate and
     # clone-for-eval treat sample size as free). A retry reproduces the original run,
-    # though — restore its count unless the caller overrode it, else the builder's
-    # default (100) silently shrinks an unchanged rerun.
-    if job_type == JobType.sdg.value and "num_records" not in config:
-        src_records = mirror.coerce_config(source).get("num_records")
-        if src_records is not None:
-            config["num_records"] = src_records
+    # though — restore both unless the caller overrode them, else the builder's defaults
+    # (100 records, mode create) silently resize an unchanged rerun: a preview retry would
+    # run in full.
+    if job_type == JobType.sdg.value:
+        src = mirror.coerce_config(source)
+        for key in ("num_records", "mode"):
+            if key not in config and src.get(key) is not None:
+                config[key] = src[key]
 
     # Overrides skip request validation: normalize the merged config as its create request would
     # be (expanding config_json too) before anything below reads it.
@@ -1086,6 +1093,8 @@ async def retry_job(
         before_insert=before_insert,
     )
 
+    for w in plan.warnings:
+        logger.warning("%s job retry validation: %s", plan.job_type.value, w)
     logger.info("Retrying %s job %s as %s", plan.job_type.value, job_id[:8], row["id"][:8])
     response = _job_response(row)
     _strip_eval_api_keys(response)
@@ -1133,6 +1142,7 @@ async def validate_retry_job(
         job_type=plan.job_type,
         config=config,
         parent_job_id=parent_job_id,
+        warnings=plan.warnings,
         retry_of=job_id,
         retry_overrides=overrides or {},
         model_checks=_model_check_views(model_checks),
