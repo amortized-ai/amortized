@@ -3,6 +3,7 @@ import {
   unwrapToolResult,
   extractJobInfo,
   extractValidatedJobConfig,
+  confirmEndpoint,
 } from "./parse-tool-result"
 
 describe("unwrapToolResult", () => {
@@ -135,5 +136,30 @@ describe("extractValidatedJobConfig — model checks", () => {
   it("defaults to no model checks", () => {
     const validated = extractValidatedJobConfig(JSON.stringify({ valid: true, job_type: "sdg", config: {} }))
     expect(validated?.modelChecks).toEqual([])
+  })
+})
+
+describe("retry cards", () => {
+  const retryResult = (extra: Record<string, unknown>) => JSON.stringify({
+    valid: true, job_type: "training", config: { num_train_epochs: 5 }, ...extra,
+  })
+
+  it("carries the retried job and its overrides", () => {
+    const validated = extractValidatedJobConfig(retryResult({ retry_of: "job-old", retry_overrides: { num_train_epochs: 5 } }))
+    expect(validated?.retryOf).toBe("job-old")
+    expect(validated?.retryOverrides).toEqual({ num_train_epochs: 5 })
+  })
+
+  it("confirms a retry card at the retried job's retry endpoint", () => {
+    const validated = extractValidatedJobConfig(retryResult({ retry_of: "job-old", retry_overrides: {} }))!
+    expect(confirmEndpoint("validate_retry_job", validated)).toBe("/api/v1/jobs/job-old/retry")
+    expect(confirmEndpoint("validate_training_job", validated)).toBe("/api/v1/jobs/training")
+  })
+
+  it("has no endpoint for a retry card that doesn't name the retried job", () => {
+    const validated = extractValidatedJobConfig(retryResult({}))!
+    expect(validated.retryOf).toBe("")
+    expect(validated.retryOverrides).toEqual({})
+    expect(confirmEndpoint("validate_retry_job", validated)).toBeNull()
   })
 })

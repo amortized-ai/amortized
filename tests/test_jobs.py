@@ -352,11 +352,16 @@ class TestUpstreamDependencyPrecondition:
                 "UPDATE jobs SET status = 'failed', parent_job_id = 'legacy-sdg' WHERE id = $1",
                 job_id,
             )
+        card = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert card.status_code == 200, card.text
+        assert card.json()["job_type"] == "training"
+        assert card.json()["parent_job_id"] == ""
         resp = await client.post(f"/api/v1/jobs/{job_id}/retry")
         assert resp.status_code == 201, resp.text
         new_job = resp.json()
         assert new_job["config"]["data_run_id"] == "d" * 32
         assert not new_job.get("parent_job_id")
+        assert new_job["config"] == card.json()["config"]
 
     @pytest.mark.asyncio
     async def test_validate_eval_rejects_unsucceeded_dataset_parent(
