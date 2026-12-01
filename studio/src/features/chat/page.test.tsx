@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from "@testing-library/react"
+import userEvent from "@testing-library/user-event"
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { toast } from "sonner"
 import { MemoryRouter, Route, Routes, useLocation } from "react-router"
@@ -89,5 +90,36 @@ describe("ChatPage — ?new", () => {
     const s = useChatStore.getState()
     expect(s.conversations).toHaveLength(1)
     expect(s.currentConversationId).toBe("conv-draft")
+  })
+})
+
+describe("ChatPage — Conversations panel +", () => {
+  it("creates another conversation even when the current one is an empty placeholder", async () => {
+    useChatStore.setState({
+      _hasHydrated: true,
+      conversations: [
+        {
+          id: "conv-blank",
+          title: "New conversation",
+          created_at: "2026-01-01T00:00:00.000Z",
+          updated_at: "2026-01-01T00:00:00.000Z",
+          messages: [],
+        },
+      ],
+      currentConversationId: "conv-blank",
+      drafts: {},
+    })
+    const user = userEvent.setup()
+    renderChat("/chat")
+
+    // The placeholder's row is also titled "New conversation"; the + is the one labelled that.
+    const plus = screen
+      .getAllByRole("button", { name: "New conversation" })
+      .find((el) => el.getAttribute("aria-label") === "New conversation")!
+    await user.click(plus)
+    const s = useChatStore.getState()
+    expect(s.conversations).toHaveLength(2)
+    expect(s.currentConversationId).not.toBe("conv-blank")
+    expect(s.currentConversationId).toBe(s.conversations[0]!.id)
   })
 })

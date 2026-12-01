@@ -331,7 +331,7 @@ export default function ChatPage() {
         conversations={conversations}
         activeId={currentConversationId}
         onSelect={handleSelectConversation}
-        onNew={tryStartNewConversation}
+        onNew={() => tryStartNewConversation({ reusePlaceholder: false })}
         onDelete={handleDeleteConversation}
         onRename={updateConversationTitle}
         width={conversationsPanelWidth}

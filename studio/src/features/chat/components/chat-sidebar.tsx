@@ -135,7 +135,7 @@ export function ChatSidebar() {
   )
 
   const handleNewConversation = useCallback(() => {
-    tryStartNewConversation()
+    tryStartNewConversation({ reusePlaceholder: false })
     setConvListOpen(false)
   }, [])
 

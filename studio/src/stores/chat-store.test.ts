@@ -62,6 +62,17 @@ describe("chat-store — startNewConversation", () => {
     expect(s.conversations[0]!.model).toBe(DEFAULT_MODEL)
   })
 
+  it("always creates a conversation with reusePlaceholder: false, even on an empty current one", () => {
+    const placeholder = conversation("conv-blank")
+    useChatStore.setState({ conversations: [placeholder], currentConversationId: "conv-blank" })
+    const id = useChatStore.getState().startNewConversation({ reusePlaceholder: false })
+    const s = useChatStore.getState()
+    expect(id).not.toBe("conv-blank")
+    expect(s.currentConversationId).toBe(id)
+    expect(s.conversations.map((c) => c.id)).toEqual([id, "conv-blank"])
+    expect(s.conversations[1]).toEqual(placeholder)
+  })
+
   it.each<[string, Partial<StoreState>]>([
     ["an unsent draft", { drafts: { "conv-blank": "half-typed" } }],
     ["an upload in flight", { attachStatuses: { "conv-blank": [{ id: 1, message: "Uploading…" }] } }],
