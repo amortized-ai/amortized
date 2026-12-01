@@ -1,6 +1,7 @@
 import { create } from "zustand"
 import { persist } from "zustand/middleware"
 import type { ActionBlocked } from "@/features/chat/types"
+import { useSettingsStore } from "@/stores/settings-store"
 
 export interface PersistedMessage {
   id: string
@@ -48,6 +49,8 @@ export interface PersistedConversation {
   model?: string
 }
 
+export const DEFAULT_CONVERSATION_TITLE = "New conversation"
+
 export type SessionStatus = "unknown" | "connected" | "reconnecting" | "rebuilt" | "restored"
 
 // Transient in-flight attach progress, keyed by conversation so it survives the keyed
@@ -82,6 +85,10 @@ interface ChatStoreState {
   setPanelWidth: (width: number) => void
   togglePanel: () => void
   addConversation: (conv: PersistedConversation) => void
+  // Makes an empty conversation current and returns its id, reusing an existing untouched one
+  // (moved to the top) so repeated "new chat" clicks don't pile up blank conversations.
+  // Throws if persisting fails, after restoring the previous in-memory state.
+  startNewConversation: () => string
   deleteConversation: (id: string) => void
   replaceAllConversations: (conv: PersistedConversation) => void
   updateConversationTitle: (id: string, title: string) => void
@@ -136,6 +143,56 @@ export const useChatStore = create<ChatStoreState>()(
       togglePanel: () => set((s) => ({ panelOpen: !s.panelOpen })),
       addConversation: (conv) =>
         set((s) => ({ conversations: [conv, ...s.conversations] })),
+      startNewConversation: () => {
+        const now = new Date().toISOString()
+        // Snapshot the global default so this chat doesn't drift when another chat later
+        // changes the global selection.
+        const model = useSettingsStore.getState().chatModelSelection
+        const state = get()
+        // Only an untouched placeholder is reusable. A typed draft, an upload in flight, a
+        // queued file reference, a rename, or a model the user picked are all user intent:
+        // reusing that conversation would reopen or overwrite it instead of starting fresh.
+        const blank = state.conversations.find(
+          (c) =>
+            c.messages.length === 0 &&
+            c.title === DEFAULT_CONVERSATION_TITLE &&
+            (!c.model || c.model === model) &&
+            !state.drafts[c.id] &&
+            !state.attachStatuses[c.id]?.length &&
+            !state.pendingReferences[c.id]?.length,
+        )
+        const conv: PersistedConversation = blank
+          ? { ...blank, created_at: now, updated_at: now, model }
+          : {
+              id: `conv-${Date.now()}`,
+              title: DEFAULT_CONVERSATION_TITLE,
+              created_at: now,
+              updated_at: now,
+              messages: [],
+              model,
+            }
+        const previous = {
+          conversations: state.conversations,
+          currentConversationId: state.currentConversationId,
+        }
+        try {
+          set((s) => ({
+            conversations: [conv, ...s.conversations.filter((c) => c.id !== conv.id)],
+            currentConversationId: conv.id,
+          }))
+        } catch (err) {
+          // persist updates memory before writing storage, so a failed write (e.g. quota
+          // exceeded) leaves an unsaved conversation selected. Put memory back; the restore's
+          // own write can fail too and is ignored, since memory is what the UI shows.
+          try {
+            set(previous)
+          } catch {
+            // ignored: see above
+          }
+          throw err
+        }
+        return conv.id
+      },
       deleteConversation: (id) =>
         set((s) => {
           const remaining = s.conversations.filter((c) => c.id !== id)
