@@ -401,27 +401,147 @@ describe("MessageList", () => {
     expect(screen.getByText("Hi there!")).toBeInTheDocument()
   })
 
+  function msg(id: string, role: ChatMessage["role"], content: string): ChatMessage {
+    return {
+      id,
+      role,
+      content,
+      timestamp: new Date().toISOString(),
+      toolResults: [],
+      proposedAction: null,
+      optionCards: [],
+    }
+  }
+
+  function stubGeometry(el: HTMLElement, scrollHeight: number, clientHeight: number) {
+    Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight })
+    Object.defineProperty(el, "clientHeight", { configurable: true, value: clientHeight })
+  }
+
+  function scrollTo(el: HTMLElement, top: number) {
+    el.scrollTop = top
+    fireEvent.scroll(el)
+  }
+
   it("auto-scrolls to bottom on new messages", () => {
     vi.useFakeTimers()
+    useChatStore.setState({ currentConversationId: "conv-autoscroll" })
     const scrollIntoViewMock = vi.fn()
     window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
 
-    const messages: ChatMessage[] = [
-      {
-        id: "1",
-        role: "user",
-        content: "test",
-        timestamp: new Date().toISOString(),
-        toolResults: [],
-        proposedAction: null,
-        optionCards: [],
-      },
-    ]
-
-    render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const first = [msg("1", "user", "test")]
+    const { rerender } = render(<MessageList messages={first} />, { wrapper: Wrapper })
+    rerender(<MessageList messages={[...first, msg("2", "assistant", "reply")]} />)
     vi.advanceTimersByTime(300)
     expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth", block: "end" })
     vi.useRealTimers()
+  })
+
+  it("restores the scroll position when returning to a conversation", () => {
+    vi.useFakeTimers()
+    useChatStore.setState({ currentConversationId: "conv-restore" })
+    const scrollIntoViewMock = vi.fn()
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
+
+    const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const el = screen.getByTestId("message-list-scroll")
+    stubGeometry(el, 1000, 200)
+    scrollTo(el, 800)
+    scrollTo(el, 300)
+    first.unmount()
+
+    render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(300)
+    vi.advanceTimersByTime(300)
+    expect(scrollIntoViewMock).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it("does not pull the user down on new content after they scrolled up", () => {
+    vi.useFakeTimers()
+    useChatStore.setState({ currentConversationId: "conv-scrolled-up" })
+    const scrollIntoViewMock = vi.fn()
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
+
+    const { rerender } = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const el = screen.getByTestId("message-list-scroll")
+    stubGeometry(el, 1000, 200)
+    scrollTo(el, 800)
+    scrollTo(el, 300)
+
+    rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} />)
+    vi.advanceTimersByTime(300)
+    expect(scrollIntoViewMock).not.toHaveBeenCalled()
+
+    // A send appends the user message and the assistant placeholder in the same render.
+    rerender(
+      <MessageList
+        messages={[
+          ...messages,
+          msg("3", "assistant", "more"),
+          msg("4", "user", "next"),
+          msg("5", "assistant", ""),
+        ]}
+      />,
+    )
+    vi.advanceTimersByTime(300)
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth", block: "end" })
+    vi.useRealTimers()
+  })
+
+  it("restores a position just above the bottom exactly and keeps following", () => {
+    vi.useFakeTimers()
+    useChatStore.setState({ currentConversationId: "conv-near-bottom" })
+    const scrollIntoViewMock = vi.fn()
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
+
+    const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const el = screen.getByTestId("message-list-scroll")
+    stubGeometry(el, 1000, 200)
+    scrollTo(el, 800)
+    scrollTo(el, 770)
+    first.unmount()
+
+    const { rerender } = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(770)
+
+    rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} />)
+    vi.advanceTimersByTime(300)
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ behavior: "smooth", block: "end" })
+    vi.useRealTimers()
+  })
+
+  it("cancels a pending auto-scroll when the user scrolls up during the delay", () => {
+    vi.useFakeTimers()
+    useChatStore.setState({ currentConversationId: "conv-cancel-pending" })
+    const scrollIntoViewMock = vi.fn()
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewMock
+    const messages = [msg("1", "user", "hi")]
+
+    const { rerender } = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const el = screen.getByTestId("message-list-scroll")
+    stubGeometry(el, 1000, 200)
+    scrollTo(el, 800)
+
+    rerender(<MessageList messages={[...messages, msg("2", "assistant", "reply")]} />)
+    vi.advanceTimersByTime(100)
+    scrollTo(el, 300)
+    vi.advanceTimersByTime(300)
+    expect(scrollIntoViewMock).not.toHaveBeenCalled()
+    vi.useRealTimers()
+  })
+
+  it("opens an unvisited conversation at the bottom", () => {
+    useChatStore.setState({ currentConversationId: "conv-unvisited" })
+    const scrollHeight = vi
+      .spyOn(HTMLElement.prototype, "scrollHeight", "get")
+      .mockReturnValue(1000)
+    render(<MessageList messages={[msg("1", "user", "hi")]} />, { wrapper: Wrapper })
+    expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(1000)
+    scrollHeight.mockRestore()
   })
 })
 
