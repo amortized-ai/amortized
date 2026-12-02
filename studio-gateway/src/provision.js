@@ -29,7 +29,9 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const k8s = require('@kubernetes/client-node');
-const { userValues, residualObjects, mortyName, MODEL_KEY_SECRET } = require('./manifests');
+const {
+  userValues, residualObjects, mortyName, MODEL_KEY_SECRET, HUB_ENABLED, MINIO_ROOT_SECRET,
+} = require('./manifests');
 
 const execFileP = promisify(execFile);
 
@@ -504,11 +506,39 @@ async function serverAvailable(ns) {
   }
 }
 
+// The user's MinIO root password: generated on first provision and kept in a Secret in the user
+// namespace, so a later `helm upgrade` passes the same one MinIO's data was created with.
+async function minioRootPassword(ns) {
+  const body = {
+    apiVersion: 'v1',
+    kind: 'Secret',
+    metadata: {
+      name: MINIO_ROOT_SECRET,
+      namespace: ns,
+      labels: { app: 'amortized', 'app.kubernetes.io/managed-by': FIELD_MANAGER },
+    },
+    type: 'Opaque',
+    data: { password: Buffer.from(crypto.randomBytes(24).toString('hex')).toString('base64') },
+  };
+  try {
+    await coreApi.createNamespacedSecret({ namespace: ns, body });
+  } catch (err) {
+    const code = err?.code ?? err?.statusCode ?? err?.response?.statusCode;
+    if (code !== 409) throw err;
+  }
+  const existing = await coreApi.readNamespacedSecret({ name: MINIO_ROOT_SECRET, namespace: ns });
+  const data = existing?.data || existing?.body?.data || {};
+  if (!data.password) throw new Error(`Secret ${MINIO_ROOT_SECRET} in ${ns} has no password`);
+  return Buffer.from(data.password, 'base64').toString();
+}
+
 // `helm upgrade --install` the core chart (pulled from OCI) for this user.
 // Values are written as JSON (a valid YAML subset) so no YAML serializer is needed.
 async function helmInstall(ns, gatewayIP, hasModelKey) {
+  const minioPassword = HUB_ENABLED ? await minioRootPassword(ns) : '';
   const valuesFile = path.join(os.tmpdir(), `values-${ns}.json`);
-  fs.writeFileSync(valuesFile, JSON.stringify(userValues(ns, { mortyEnabled: MORTY_ENABLED, gatewayIP, hasModelKey }), null, 2));
+  const values = userValues(ns, { mortyEnabled: MORTY_ENABLED, gatewayIP, hasModelKey, minioPassword });
+  fs.writeFileSync(valuesFile, JSON.stringify(values, null, 2), { mode: 0o600 });
   try {
     // CHART_VERSION empty => omit --version so helm installs the newest published chart (track the
     // latest structure); set it to pin a specific structure version for a reproducible release.

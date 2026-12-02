@@ -481,9 +481,39 @@ names and the Hub instance name are fixed, so only one release may create them.
   creates its own `amortized-evalhub-user` Role in its jobs namespace.
 - The chart adds the tenant label only to namespaces it creates. With
   `createNamespaces: false`, whoever creates the jobs namespace must add
-  `evalhub.trustyai.opendatahub.io/tenant=true`. studio-gateway creates per-user
-  namespaces itself and passes no `evalhub.*` values yet, so its stacks run with Hub
-  off.
+  `evalhub.trustyai.opendatahub.io/tenant=true`.
+
+### studio-gateway (RHOAI)
+
+studio-gateway creates each user's namespace and installs one release per user, so
+it is one of the "other releases" above. The Hub, its database and the provider are
+installed (or an existing Hub reused) by the deployment repo, amortized-deploy. With
+`EVALHUB_URL` set, the gateway:
+
+- labels each new user namespace `evalhub.trustyai.opendatahub.io/tenant=true`;
+- passes `evalhub.url`, `evalhub.caConfigMap`, `evalhub.operator.name` and
+  `evalhub.operator.jobServiceAccount` (`<hub>-<hub namespace>-job`);
+- turns on the release's own MinIO (`minio.bundled: true`) as the staging bucket, with
+  `MINIO_IMAGE`, a `MINIO_SIZE` volume (default `20Gi`) and a random root password kept
+  in the Secret `amortized-minio-root` in the user namespace.
+
+| Gateway env | Meaning |
+|---|---|
+| `EVALHUB_URL` | Hub service URL, e.g. `https://evalhub.amortized-evalhub.svc:8443`. Empty = Hub off. |
+| `EVALHUB_NAMESPACE` | The Hub's namespace. Required with `EVALHUB_URL`. |
+| `EVALHUB_NAME` | The `EvalHub` resource name. Default `evalhub`. |
+| `EVALHUB_CA_CONFIGMAP` | ConfigMap with the CA that signs the Hub's cert. Default `openshift-service-ca.crt`. |
+| `MINIO_IMAGE` | MinIO image for the staging bucket; pin a digest. |
+| `MINIO_SIZE` | MinIO volume size. Default `20Gi`. |
+
+The gateway sets these only when it first provisions a user. Users whose server was
+already running keep their old values until their stack is installed again.
+
+This needs the RHOAI 3.6 TrustyAI operator (Hub 1.0.3). For each tenant namespace it
+creates the job ServiceAccount, the Hub's job and user RBAC, and the
+`<hub>-mlflow-ca-bundle` ConfigMap, so neither the chart nor the gateway creates them.
+RHOAI 3.5.x ships Hub 1.0.0, and its operator creates neither the CA bundle nor all the
+RBAC Hub 1.0.3 needs, so the gateway path does not support it.
 
 Native Anthropic authentication is currently rejected on the Hub path: the
 reviewed credential proxy injects Authorization bearer/basic auth, not Anthropic's
