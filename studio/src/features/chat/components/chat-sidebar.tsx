@@ -19,6 +19,7 @@ function SidebarChatContent() {
   const navigate = useNavigate()
   const {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,
@@ -49,6 +50,7 @@ function SidebarChatContent() {
       <PlanProgress plan={phasePlan} />
       <MessageList
         messages={messages}
+        transcriptRevision={transcriptRevision}
         onOptionSelect={handleSend}
         onConfirmAction={confirmAction}
         onRejectAction={rejectAction}

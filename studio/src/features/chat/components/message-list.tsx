@@ -1,4 +1,5 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef } from "react"
+import { scrollMemory } from "@/stores/chat-scroll-memory"
 import { useChatStore } from "@/stores/chat-store"
 import type { ChatMessage } from "../types"
 import { MessageBubble } from "./message-bubble"
@@ -8,35 +9,13 @@ const AT_BOTTOM_THRESHOLD_PX = 40
 // Browser scroll offsets can be fractional even though scrollHeight and clientHeight are rounded.
 const SCROLL_TARGET_TOLERANCE_PX = 1
 
-interface TranscriptTail {
-  messageCount: number
-  lastMessageId: string | undefined
-  lastContent: string
-  lastToolResultCount: number
-}
-
-// Every chat surface keys its content on the conversation id, so switching chats remounts this
-// list. Remember where each conversation was left and whether it was following new replies.
-const scrollMemory = new Map<
-  string,
-  { scrollTop: number; atBottom: boolean; followPending: boolean; transcript: TranscriptTail }
->()
-
-function sameTranscriptTail(a: TranscriptTail, b: TranscriptTail) {
-  return (
-    a.messageCount === b.messageCount &&
-    a.lastMessageId === b.lastMessageId &&
-    a.lastContent === b.lastContent &&
-    a.lastToolResultCount === b.lastToolResultCount
-  )
-}
-
 function bottomScrollTop({ scrollHeight, clientHeight }: HTMLDivElement) {
   return Math.max(0, scrollHeight - clientHeight)
 }
 
 interface MessageListProps {
   messages: ChatMessage[]
+  transcriptRevision: number
   thinkingStep?: string | null
   isStreaming?: boolean
   onOptionSelect?: (value: string, messageId?: string) => void
@@ -48,6 +27,7 @@ interface MessageListProps {
 
 export function MessageList({
   messages,
+  transcriptRevision,
   thinkingStep,
   isStreaming,
   onOptionSelect,
@@ -63,22 +43,18 @@ export function MessageList({
   const stickToBottomRef = useRef(true)
   const lastScrollTopRef = useRef(0)
 
-  const lastMessage = messages.at(-1)
   const messageCount = messages.length
-  const lastMessageId = lastMessage?.id
-  const lastContent = lastMessage?.content ?? ""
-  const lastToolResultCount = lastMessage?.toolResults.length ?? 0
-  const transcript = { messageCount, lastMessageId, lastContent, lastToolResultCount }
-  const previousContentRef = useRef({ transcript, thinkingStep })
+  const previousContentRef = useRef({ transcriptRevision, messageCount, thinkingStep })
 
   function rememberScroll(scrollTop: number, followPending = false) {
     lastScrollTopRef.current = scrollTop
-    if (conversationId) {
+    // A scroll can arrive after the store has removed or switched the active conversation.
+    if (conversationId && useChatStore.getState().currentConversationId === conversationId) {
       scrollMemory.set(conversationId, {
         scrollTop,
         atBottom: stickToBottomRef.current,
         followPending,
-        transcript,
+        transcriptRevision,
       })
     }
   }
@@ -90,7 +66,7 @@ export function MessageList({
     stickToBottomRef.current = saved?.atBottom ?? true
     const followOnReturn =
       saved?.atBottom &&
-      (saved.followPending || !sameTranscriptTail(saved.transcript, transcript))
+      (saved.followPending || saved.transcriptRevision !== transcriptRevision)
     if (!saved || followOnReturn) {
       el.scrollTop = bottomScrollTop(el)
       // This can leave the element in place and fire no scroll event.
@@ -100,7 +76,7 @@ export function MessageList({
       // A shorter scroll range can clamp the displayed offset. Keep the saved position
       // available for the next visit.
       lastScrollTopRef.current = el.scrollTop
-      saved.transcript = transcript
+      saved.transcriptRevision = transcriptRevision
     }
   })
 
@@ -133,18 +109,18 @@ export function MessageList({
 
   const followContentUpdates = useEffectEvent(() => {
     const previous = previousContentRef.current
-    const transcriptChanged = !sameTranscriptTail(previous.transcript, transcript)
+    const transcriptChanged = previous.transcriptRevision !== transcriptRevision
     if (!transcriptChanged && previous.thinkingStep === thinkingStep) return
-    previousContentRef.current = { transcript, thinkingStep }
+    previousContentRef.current = { transcriptRevision, messageCount, thinkingStep }
 
     // A send appends the user message and an assistant placeholder in one render.
-    const appended = messages.slice(previous.transcript.messageCount)
+    const appended = messages.slice(previous.messageCount)
     if (appended.some((m) => m.role === "user")) stickToBottomRef.current = true
     // Remember the transcript seen in this view and the follow intent even if the
     // user leaves before the queued scroll runs.
     const saved = conversationId ? scrollMemory.get(conversationId) : undefined
     if (saved) {
-      saved.transcript = transcript
+      saved.transcriptRevision = transcriptRevision
       saved.atBottom = stickToBottomRef.current
       if (transcriptChanged) {
         const el = containerRef.current
@@ -167,7 +143,7 @@ export function MessageList({
 
   useEffect(() => {
     return followContentUpdates()
-  }, [messageCount, lastMessageId, lastContent, lastToolResultCount, thinkingStep])
+  }, [transcriptRevision, thinkingStep])
 
   return (
     <div

@@ -13,6 +13,7 @@ import { PlanProgress } from "./plan-progress"
 import { ChatInput } from "./chat-input"
 import { MessageList } from "./message-list"
 import { MessageBubble } from "./message-bubble"
+import { useChat } from "../hooks/use-chat"
 import type { ChatMessage, PhasePlan } from "../types"
 import { useChatStore } from "@/stores/chat-store"
 import { encodeModelSelection } from "../models"
@@ -387,7 +388,7 @@ describe("MessageList", () => {
   })
 
   it("shows welcome screen when no messages", () => {
-    render(<MessageList messages={[]} />, { wrapper: Wrapper })
+    render(<MessageList messages={[]} transcriptRevision={0} />, { wrapper: Wrapper })
     expect(
       screen.getByText("Welcome to Amortized Studio"),
     ).toBeInTheDocument()
@@ -415,7 +416,7 @@ describe("MessageList", () => {
       },
     ]
 
-    render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     expect(screen.getByText("Hello")).toBeInTheDocument()
     expect(screen.getByText("Hi there!")).toBeInTheDocument()
   })
@@ -450,13 +451,24 @@ describe("MessageList", () => {
 
   function ActiveConversation({
     messagesById,
+    transcriptRevision,
     thinkingStep,
   }: {
     messagesById: Record<string, ChatMessage[]>
+    transcriptRevision: number
     thinkingStep?: string
   }) {
     const id = useChatStore((s) => s.currentConversationId)
-    return id ? <MessageList key={id} messages={messagesById[id] ?? []} thinkingStep={thinkingStep} /> : null
+    if (!id) return null
+    const messages = messagesById[id]
+    return (
+      <MessageList
+        key={id}
+        messages={messages ?? []}
+        transcriptRevision={messages ? transcriptRevision : 0}
+        thinkingStep={thinkingStep}
+      />
+    )
   }
 
   it("auto-scrolls to bottom on new messages", () => {
@@ -465,9 +477,9 @@ describe("MessageList", () => {
     const scrollHeight = mockScrollGeometry(1000, 200)
 
     const first = [msg("1", "user", "test")]
-    const { rerender } = render(<MessageList messages={first} />, { wrapper: Wrapper })
+    const { rerender } = render(<MessageList messages={first} transcriptRevision={0} />, { wrapper: Wrapper })
     scrollHeight.mockReturnValue(1200)
-    rerender(<MessageList messages={[...first, msg("2", "assistant", "reply")]} />)
+    rerender(<MessageList messages={[...first, msg("2", "assistant", "reply")]} transcriptRevision={1} />)
     vi.advanceTimersByTime(300)
     expect(smoothScroll).toHaveBeenCalledWith({ top: 1000, behavior: "smooth" })
   })
@@ -490,7 +502,7 @@ describe("MessageList", () => {
       useChatStore.setState({ currentConversationId: id })
       let messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
 
-      const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} />, {
+      const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} transcriptRevision={0} />, {
         wrapper: Wrapper,
       })
       const el = screen.getByTestId("message-list-scroll")
@@ -500,12 +512,15 @@ describe("MessageList", () => {
       if (sendBeforeSwitch) {
         messages = [...messages, msg("3", "user", "next")]
         rerender(
-          <ActiveConversation messagesById={{ [id]: [...messages, msg("4", "assistant", "")] }} />,
+          <ActiveConversation
+            messagesById={{ [id]: [...messages, msg("4", "assistant", "")] }}
+            transcriptRevision={1}
+          />,
         )
       }
       act(() => useChatStore.setState({ currentConversationId: "conv-other" }))
       const reply = msg("4", "assistant", "reply while away")
-      rerender(<ActiveConversation messagesById={{ [id]: [...messages, reply] }} />)
+      rerender(<ActiveConversation messagesById={{ [id]: [...messages, reply] }} transcriptRevision={2} />)
       scrollHeight.mockReturnValue(1400)
       act(() => useChatStore.setState({ currentConversationId: id }))
 
@@ -516,17 +531,62 @@ describe("MessageList", () => {
     },
   )
 
+  it("follows an earlier reply that completes while away", () => {
+    function ConversationContent() {
+      const { messages, transcriptRevision } = useChat()
+      return <MessageList messages={messages} transcriptRevision={transcriptRevision} />
+    }
+
+    function StoreConversation() {
+      const id = useChatStore((s) => s.currentConversationId)
+      return <ConversationContent key={id} />
+    }
+
+    vi.useFakeTimers()
+    const scrollHeight = mockScrollGeometry(1000, 200)
+    const id = "conv-earlier-reply"
+    const otherId = "conv-earlier-reply-other"
+    const now = new Date().toISOString()
+    const messages = [
+      msg("1", "user", "hello"),
+      msg("pending", "assistant", ""),
+      msg("3", "assistant", "An independent follow-up"),
+    ]
+    useChatStore.setState({
+      currentConversationId: id,
+      conversations: [
+        { id, title: "Original", created_at: now, updated_at: now, messages },
+        { id: otherId, title: "Other", created_at: now, updated_at: now, messages: [] },
+      ],
+    })
+    const { unmount } = render(<StoreConversation />, { wrapper: Wrapper })
+    expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(800)
+
+    act(() => useChatStore.getState().setCurrentConversationId(otherId))
+    act(() => {
+      useChatStore.getState().updateMessageFields(id, "pending", { content: "Earlier reply completed" })
+    })
+    scrollHeight.mockReturnValue(1400)
+    act(() => useChatStore.getState().setCurrentConversationId(id))
+
+    expect(screen.getByText("Earlier reply completed")).toBeInTheDocument()
+    expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(1200)
+    unmount()
+    useChatStore.getState().deleteConversation(id)
+    useChatStore.getState().deleteConversation(otherId)
+  })
+
   it("restores the initial position without a scroll event", () => {
     useChatStore.setState({ currentConversationId: "conv-initial-position" })
     const scrollHeight = mockScrollGeometry(200, 200)
     const messages = [msg("1", "user", "hi")]
-    const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const first = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(0)
     first.unmount()
 
     // The same transcript overflows in the new layout.
     scrollHeight.mockReturnValue(1000)
-    render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(0)
   })
 
@@ -549,17 +609,17 @@ describe("MessageList", () => {
       const id = `conv-queued-follow-${scenario}`
       useChatStore.setState({ currentConversationId: id })
       const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
-      const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} />, {
+      const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} transcriptRevision={0} />, {
         wrapper: Wrapper,
       })
 
       const sent = [...messages, msg("3", "user", "next")]
       const placeholder = msg("4", "assistant", "")
       scrollHeight.mockReturnValue(replyHeight - 10)
-      rerender(<ActiveConversation messagesById={{ [id]: [...sent, placeholder] }} />)
+      rerender(<ActiveConversation messagesById={{ [id]: [...sent, placeholder] }} transcriptRevision={1} />)
       scrollHeight.mockReturnValue(replyHeight)
       const reply = { ...placeholder, content: "The reply is ready." }
-      rerender(<ActiveConversation messagesById={{ [id]: [...sent, reply] }} />)
+      rerender(<ActiveConversation messagesById={{ [id]: [...sent, reply] }} transcriptRevision={2} />)
       const el = screen.getByTestId("message-list-scroll")
       expect(el.scrollTop).toBe(800)
 
@@ -586,7 +646,7 @@ describe("MessageList", () => {
     const id = "conv-short-reply"
     useChatStore.setState({ currentConversationId: id })
     const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
-    const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} />, {
+    const { rerender } = render(<ActiveConversation messagesById={{ [id]: messages }} transcriptRevision={0} />, {
       wrapper: Wrapper,
     })
 
@@ -596,6 +656,7 @@ describe("MessageList", () => {
     rerender(
       <ActiveConversation
         messagesById={{ [id]: [...sent, placeholder] }}
+        transcriptRevision={1}
         thinkingStep="Preparing a response"
       />,
     )
@@ -606,7 +667,7 @@ describe("MessageList", () => {
 
     act(() => useChatStore.setState({ currentConversationId: "conv-other" }))
     const reply = { ...placeholder, content: "Done." }
-    rerender(<ActiveConversation messagesById={{ [id]: [...sent, reply] }} />)
+    rerender(<ActiveConversation messagesById={{ [id]: [...sent, reply] }} transcriptRevision={2} />)
     // The finished reply is shorter than the thinking placeholder it replaces.
     scrollHeight.mockReturnValue(1200)
     act(() => useChatStore.setState({ currentConversationId: id }))
@@ -620,19 +681,19 @@ describe("MessageList", () => {
     const scrollHeight = mockScrollGeometry(1000, 200)
     const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
 
-    const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const first = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     scrollTo(screen.getByTestId("message-list-scroll"), 770)
     first.unmount()
 
     const updatedMessages = [...messages, msg("3", "assistant", "reply while away")]
     scrollHeight.mockReturnValue(1400)
-    const second = render(<MessageList messages={updatedMessages} />, { wrapper: Wrapper })
+    const second = render(<MessageList messages={updatedMessages} transcriptRevision={1} />, { wrapper: Wrapper })
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(1200)
     second.unmount()
 
     // With a wider viewport the same messages occupy less space.
     scrollHeight.mockReturnValue(1000)
-    render(<MessageList messages={updatedMessages} />, { wrapper: Wrapper })
+    render(<MessageList messages={updatedMessages} transcriptRevision={1} />, { wrapper: Wrapper })
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(800)
   })
 
@@ -646,12 +707,12 @@ describe("MessageList", () => {
       const scrollHeight = mockScrollGeometry(1000, 200)
       const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
 
-      const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+      const first = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
       scrollTo(screen.getByTestId("message-list-scroll"), 300)
       first.unmount()
 
       scrollHeight.mockReturnValue(temporaryHeight)
-      const second = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+      const second = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
       const el = screen.getByTestId("message-list-scroll")
       expect(el.scrollTop).toBe(clampedTop)
       // An actual movement on mount also fires a browser scroll event.
@@ -659,7 +720,7 @@ describe("MessageList", () => {
       second.unmount()
 
       scrollHeight.mockReturnValue(1000)
-      render(<MessageList messages={messages} />, { wrapper: Wrapper })
+      render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
       expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(300)
     },
   )
@@ -670,17 +731,18 @@ describe("MessageList", () => {
     mockScrollGeometry(1000, 200)
     const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
 
-    const { rerender } = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const { rerender } = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     const el = screen.getByTestId("message-list-scroll")
     scrollTo(el, 300)
 
-    rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} />)
+    rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} transcriptRevision={1} />)
     vi.advanceTimersByTime(300)
     expect(smoothScroll).not.toHaveBeenCalled()
 
     // A send appends the user message and the assistant placeholder in the same render.
     rerender(
       <MessageList
+        transcriptRevision={2}
         messages={[
           ...messages,
           msg("3", "assistant", "more"),
@@ -704,13 +766,13 @@ describe("MessageList", () => {
       const scrollHeight = mockScrollGeometry(1000, 200)
       const messages = [msg("1", "user", "hi"), msg("2", "assistant", "hello")]
 
-      const first = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+      const first = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
       scrollTo(screen.getByTestId("message-list-scroll"), 770)
       first.unmount()
 
       scrollHeight.mockReturnValue(restoredHeight)
       const restoredMessages = messages.map((message) => ({ ...message }))
-      const { rerender } = render(<MessageList messages={restoredMessages} />, {
+      const { rerender } = render(<MessageList messages={restoredMessages} transcriptRevision={0} />, {
         wrapper: Wrapper,
         reactStrictMode: true,
       })
@@ -718,7 +780,7 @@ describe("MessageList", () => {
       expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(770)
       expect(smoothScroll).not.toHaveBeenCalled()
 
-      rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} />)
+      rerender(<MessageList messages={[...messages, msg("3", "assistant", "more")]} transcriptRevision={1} />)
       vi.advanceTimersByTime(300)
       expect(smoothScroll).toHaveBeenCalledWith({ top: restoredHeight - 200, behavior: "smooth" })
     },
@@ -730,10 +792,10 @@ describe("MessageList", () => {
     mockScrollGeometry(1000, 200)
     const messages = [msg("1", "user", "hi")]
 
-    const { rerender } = render(<MessageList messages={messages} />, { wrapper: Wrapper })
+    const { rerender } = render(<MessageList messages={messages} transcriptRevision={0} />, { wrapper: Wrapper })
     const el = screen.getByTestId("message-list-scroll")
 
-    rerender(<MessageList messages={[...messages, msg("2", "assistant", "reply")]} />)
+    rerender(<MessageList messages={[...messages, msg("2", "assistant", "reply")]} transcriptRevision={1} />)
     vi.advanceTimersByTime(100)
     scrollTo(el, 300)
     vi.advanceTimersByTime(300)
@@ -743,7 +805,7 @@ describe("MessageList", () => {
   it("opens an unvisited conversation at the bottom", () => {
     useChatStore.setState({ currentConversationId: "conv-unvisited" })
     mockScrollGeometry(1000, 200)
-    render(<MessageList messages={[msg("1", "user", "hi")]} />, { wrapper: Wrapper })
+    render(<MessageList messages={[msg("1", "user", "hi")]} transcriptRevision={0} />, { wrapper: Wrapper })
     expect(screen.getByTestId("message-list-scroll").scrollTop).toBe(800)
   })
 })
