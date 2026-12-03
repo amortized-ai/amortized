@@ -302,6 +302,16 @@ async def _validate_training_data(
             f"{', '.join(lora_knobs)} cannot be set for grpo: it trains all model weights."
             " Use algorithm lora_grpo to train a LoRA adapter."
         )
+    if algorithm in ("lora_grpo", "grpo"):
+        backend = str(config.get("backend") or "").strip().lower()
+        if backend and backend != "verl":
+            # The adapter/checkpoint export reads verl's
+            # checkpoints/global_step_*/actor/lora_adapter layout; any other backend would
+            # finish training and then fail to upload an adapter. Reject it at the boundary.
+            errors.append(
+                f"backend {backend!r} is not supported for {algorithm}: only the verl"
+                " backend is available (remove `backend` or set it to 'verl')"
+            )
     data_path = config.get("data_path", "")
     data_run_id = str(config.get("data_run_id", "") or "")
 

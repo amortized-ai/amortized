@@ -319,6 +319,18 @@ class TestGRPOApiChecks:
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
         assert any("reward_fn" in e and "arbitrary code" in e for e in errors)
 
+    @pytest.mark.asyncio
+    async def test_non_verl_backend_rejected(self) -> None:
+        from amortized.api import jobs as jobs_api
+
+        config = {"algorithm": "lora_grpo", "model_name_or_path": "m", "backend": "art"}
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert any("backend" in e and "verl" in e for e in errors)
+
+        config["backend"] = "verl"
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert not any("backend" in e for e in errors)
+
 
 # The math demo config (Qwen3.5-2B on MATH-500): no SDG job or upload needed.
 _DEMO_CONFIG: dict[str, Any] = {
