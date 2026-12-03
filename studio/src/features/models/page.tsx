@@ -16,7 +16,7 @@ import {
 } from "@/components/ui/empty"
 import { Button } from "@/components/ui/button"
 import { Box, ArrowRight, GraduationCap, Layers } from "lucide-react"
-import { Link } from "react-router"
+import { NewChatLink } from "@/components/new-chat-link"
 import { SearchInput } from "@/components/search-input"
 import type { ModelRecord } from "@/types/api"
 
@@ -102,9 +102,9 @@ export default function ModelsPage() {
           </div>
           <p className="text-xs text-muted-foreground border-t pt-3">
             Click any model to view versions and metadata.{" "}
-            <Link to="/chat" className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
+            <NewChatLink className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
               Build your first model <ArrowRight className="h-2.5 w-2.5" />
-            </Link>
+            </NewChatLink>
           </p>
         </div>
       </div>

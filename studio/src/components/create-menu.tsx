@@ -1,4 +1,4 @@
-import { useNavigate } from "react-router"
+import { Link } from "react-router"
 import { Plus, MessageSquare, BookOpen } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
@@ -7,15 +7,14 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
 } from "@/components/ui/dropdown-menu"
+import { NEW_CHAT_PATH } from "@/components/new-chat-link"
 
 const CREATE_OPTIONS = [
-  { label: "New Chat", icon: MessageSquare, path: "/chat" },
-  { label: "Create Recipe", icon: BookOpen, path: "/recipes" },
+  { label: "New Chat", icon: MessageSquare, to: NEW_CHAT_PATH },
+  { label: "Create Recipe", icon: BookOpen, to: "/recipes" },
 ] as const
 
 export function CreateMenu() {
-  const navigate = useNavigate()
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -26,12 +25,11 @@ export function CreateMenu() {
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
         {CREATE_OPTIONS.map((option) => (
-          <DropdownMenuItem
-            key={option.path}
-            onClick={() => navigate(option.path)}
-          >
-            <option.icon className="h-4 w-4" />
-            {option.label}
+          <DropdownMenuItem key={option.to} asChild>
+            <Link to={option.to}>
+              <option.icon className="h-4 w-4" />
+              {option.label}
+            </Link>
           </DropdownMenuItem>
         ))}
       </DropdownMenuContent>
