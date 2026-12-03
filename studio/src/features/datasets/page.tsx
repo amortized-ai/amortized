@@ -1,5 +1,6 @@
 import { useState, useMemo, useEffect, useRef } from "react"
 import { Link, useSearchParams } from "react-router"
+import { NewChatLink } from "@/components/new-chat-link"
 import { SearchInput } from "@/components/search-input"
 import { useDatasets, useUploadDataset, fetchDatasetByRun } from "./api/use-datasets"
 import { DatasetTable } from "./components/dataset-table"
@@ -125,9 +126,9 @@ export default function DatasetsPage() {
         </div>
         <p className="text-xs text-muted-foreground border-t pt-3">
           Stored in MLflow. Generate your first dataset from{" "}
-          <Link to="/chat" className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
+          <NewChatLink className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
             Chat <ArrowRight className="h-2.5 w-2.5" />
-          </Link>{" "}
+          </NewChatLink>{" "}
           or an{" "}
           <Link to="/recipes" className="underline underline-offset-2 hover:text-foreground transition-colors">
             SDG recipe
