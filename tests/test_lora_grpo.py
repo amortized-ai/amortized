@@ -267,7 +267,9 @@ class TestPrepareGRPOData:
 
 class TestGRPOApiChecks:
     @staticmethod
-    async def _violations(monkeypatch: pytest.MonkeyPatch, row: dict, config: dict) -> list[str]:
+    async def _violations(
+        monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], config: dict[str, Any]
+    ) -> list[str]:
         from amortized.api import datasets as datasets_api
         from amortized.api import jobs as jobs_api
 

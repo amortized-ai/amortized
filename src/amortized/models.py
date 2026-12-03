@@ -230,8 +230,8 @@ class TrainingJobConfig(BaseModel):
             "lora_grpo/grpo reward (training-hub). math (default): answer verification — the"
             " answer is read from \\boxed{} or <answer></answer> and scored 1.0 on an exact or"
             " math-equivalent match with the reference answer (works for short labels too)."
-            " tool_call: tool-call verification; the dataset must hold tool-call traces"
-            " (question/tools/target_tool_name/target_arguments, or multi-turn messages)."
+            " tool_call: tool-call verification; the dataset must hold single-turn tool-call"
+            " traces (question/tools/target_tool_name/target_arguments)."
         ),
     )
     system_prompt: str | None = Field(

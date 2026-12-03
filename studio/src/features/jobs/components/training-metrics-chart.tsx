@@ -55,6 +55,11 @@ function fmtLoss(v: number | undefined): string {
   return v < 0.001 ? v.toExponential(2) : v.toFixed(4)
 }
 
+function fmtReward(v: number | undefined): string {
+  if (v == null) return "--"
+  return v.toFixed(4)
+}
+
 function fmtLr(v: number | undefined): string {
   if (v == null) return "--"
   return v.toExponential(2)
@@ -232,7 +237,7 @@ function GrpoMetrics({ data }: { data: AllMetricsData }) {
       <div className="grid grid-cols-4 gap-3">
         <SummaryCard
           label="Final Reward"
-          value={fmtLoss(lastReward)}
+          value={fmtReward(lastReward)}
           color="var(--color-rh-red)"
         />
         <SummaryCard

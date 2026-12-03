@@ -106,6 +106,10 @@ RUN pip install --no-cache-dir --break-system-packages --ignore-installed "vllm=
 # and its runtime deps are added explicitly under the constraints: its base deps plus
 # its [verl-core] runtime extras (minus pytest plugins) — the v1 PPO trainer imports
 # transfer_queue (TransferQueue) unconditionally.
+# Pin those runtime deps to the versions the validated end-to-end image resolved, so a
+# rebuild cannot drift to a newer ray/TransferQueue than verl 0.9.1 was tested with (the
+# import gate below only proves the modules import, not that verl's rollout API is stable).
+RUN printf 'ray==2.60.1\nTransferQueue==0.1.12\ntorchdata==0.11.0\nwandb==0.31.2\ntensorboard==2.21.0\nfastapi==0.136.3\nuvicorn==0.54.0\npyzmq==27.3.0\nmsgspec==0.22.0\ncodetiming==1.4.0\ndill==0.4.1\nhydra-core==1.3.8\npybind11==3.1.0\npylatexenc==2.11\ntensordict==0.10.0\nmathruler==0.1.0\nqwen_vl_utils==0.0.14\ncachetools==7.3.3\nnvtx==0.2.17\n' >> /build/constraints.txt
 RUN printf 'vllm==0.24.0\nnumpy>=2\n' >> /build/constraints.txt \
     && pip install --no-cache-dir --break-system-packages --no-deps "verl==0.9.1" \
     && pip install --no-cache-dir --break-system-packages \
