@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { MessageSquare, BookOpen, Briefcase, Database, ArrowRight, ChevronDown, Bot, Sparkles, FlaskConical } from "lucide-react"
 import { Link } from "react-router"
+import { NewChatLink } from "@/components/new-chat-link"
 import { useDatasets } from "@/features/datasets/api/use-datasets"
 import { useModels } from "@/features/models/api/use-models"
 import { useJobs } from "@/features/jobs/api/use-jobs"
@@ -49,13 +50,12 @@ export default function OverviewPage() {
               <span className="inline-flex items-center gap-1.5"><FlaskConical className="h-3 w-3 text-[#147878] dark:text-[#37a3a3]" /> Evaluation</span>
             </div>
             <div className="flex items-center justify-center gap-2.5 pt-4">
-              <Link
-                to="/chat"
+              <NewChatLink
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[#ee0000]/20 bg-[#fce3e3]/40 px-3.5 py-2 text-xs font-medium text-[#ee0000] transition-all duration-200 hover:bg-[#fce3e3] hover:border-[#ee0000]/35 hover:shadow-sm dark:border-[#f56e6e]/20 dark:bg-[#731f00]/25 dark:text-[#f56e6e] dark:hover:bg-[#731f00]/40"
               >
                 <MessageSquare className="h-3.5 w-3.5" />
                 Chat with Morty
-              </Link>
+              </NewChatLink>
               <Link
                 to="/recipes"
                 className="inline-flex items-center gap-1.5 rounded-lg border border-border/60 bg-muted/30 px-3.5 py-2 text-xs font-medium text-muted-foreground transition-all duration-200 hover:bg-muted/60 hover:border-border hover:text-foreground hover:shadow-sm"
@@ -110,8 +110,7 @@ export default function OverviewPage() {
                   : "border-2 border-transparent",
                               )}>
                 <div className="grid gap-3 md:grid-cols-2">
-                  <Link
-                    to="/chat"
+                  <NewChatLink
                     className="group rounded-xl border bg-card p-5 transition-all duration-300 hover:border-[#92c5f9] hover:shadow-md hover:-translate-y-0.5 dark:hover:border-[#003366]"
                   >
                     <div className="flex items-start gap-3">
@@ -128,7 +127,7 @@ export default function OverviewPage() {
                         </span>
                       </div>
                     </div>
-                  </Link>
+                  </NewChatLink>
 
                   <Link
                     to="/recipes"

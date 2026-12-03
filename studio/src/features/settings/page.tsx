@@ -16,7 +16,7 @@ import {
   Bot,
   ExternalLink,
 } from "lucide-react"
-import { Link } from "react-router"
+import { NewChatLink } from "@/components/new-chat-link"
 import { PageHeader } from "@/components/page-header"
 import { SearchInput } from "@/components/search-input"
 import { TableSkeleton } from "@/components/table-skeleton"
@@ -272,9 +272,9 @@ export default function SettingsPage() {
       <div className="animate-message-in flex items-center justify-between rounded-xl border bg-card px-4 py-3" style={{ animationDelay: "100ms" }}>
         <p className="text-xs text-muted-foreground">
           Values are set via <code className="text-[11px] font-mono bg-muted px-1 py-0.5 rounded">AMORTIZED_*</code> env vars.{" "}
-          <Link to="/chat" className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
+          <NewChatLink className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
             Ask Morty <ArrowRight className="h-2.5 w-2.5" />
-          </Link>
+          </NewChatLink>
         </p>
         <a
           href="https://github.com/amortized-ai/amortized#readme"

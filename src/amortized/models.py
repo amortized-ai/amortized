@@ -9,6 +9,7 @@ from typing import Any, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from amortized.evaluation.spec import EvaluationDefinition
 from amortized.gym_verifiers import GYM_VERIFIERS
 
 logger = logging.getLogger(__name__)
@@ -55,16 +56,16 @@ class _ConfigJsonMixin(BaseModel):
                 # config_json fully replaces the flat args; anything also passed alongside it
                 # is dropped. Keep that behavior (the escape hatch must absorb a weak model's
                 # smeared extra keys, not reject them), but make the drop auditable by naming
-                # exactly which keys were ignored and the values discarded.
-                ignored = {
-                    k: v for k, v in data.items() if k != "config_json" and v not in (None, "")
-                }
+                # the keys ignored. Names only: a value can be a credential.
+                ignored = sorted(
+                    k for k, v in data.items() if k != "config_json" and v not in (None, "")
+                )
                 if ignored:
                     logger.warning(
                         "config_json is set; ignoring %d flat argument(s) in favor of the "
                         "config_json contents: %s",
                         len(ignored),
-                        ", ".join(f"{k}={v!r}" for k, v in sorted(ignored.items())),
+                        ", ".join(ignored),
                     )
                 return parsed
         return data
@@ -173,20 +174,15 @@ class TrainingJobConfig(BaseModel):
             " label, category, output)"
         ),
     )
-    loss_type: Literal["batch_all_triplet", "batch_hard_triplet", "mnrl"] | None = (
-        Field(
-            None,
-            description=(
-                "embedding_sft contrastive loss: batch_all_triplet, "
-                "batch_hard_triplet, or mnrl"
-            ),
-        )
+    loss_type: Literal["batch_all_triplet", "batch_hard_triplet", "mnrl"] | None = Field(
+        None,
+        description=(
+            "embedding_sft contrastive loss: batch_all_triplet, batch_hard_triplet, or mnrl"
+        ),
     )
     batch_sampler: Literal["group_by_label", "no_duplicates", "default"] | None = Field(
         None,
-        description=(
-            "embedding_sft batch sampler: group_by_label, no_duplicates, or default"
-        ),
+        description=("embedding_sft batch sampler: group_by_label, no_duplicates, or default"),
     )
     warmup_ratio: float | None = Field(
         None,
@@ -385,6 +381,17 @@ class TrainingJobRequest(TrainingJobConfig, _ConfigJsonMixin):
     )
 
 
+class ModelCheckResult(BaseModel):
+    """Outcome of checking one LLM endpoint a job will call. URLs are redacted."""
+
+    label: str
+    model: str
+    base_url: str
+    outcome: Literal["passed", "failed", "unverified"]
+    reason: str
+    detail: str = ""
+
+
 class Job(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     type: JobType
@@ -402,6 +409,13 @@ class Job(BaseModel):
     started_at: str | None = None
     completed_at: str | None = None
     retry_of: str = ""
+    execution_owner: str = "native"
+    cancel_requested: bool = False
+    execution_sync_error: str = ""
+    execution_observed_at: str | None = None
+    execution_phase: str = ""
+    # The model-liveness check recorded at creation; `unverified` entries are warnings.
+    model_checks: list[ModelCheckResult] = Field(default_factory=list)
 
 
 class PromptView(BaseModel):
@@ -446,6 +460,9 @@ class ValidatedJobConfig(BaseModel):
     # rendered as "trainer default" on the confirmation card. Kept out of `config` (never
     # re-submitted to the create endpoint). Empty for non-training validate paths.
     trainer_default_fields: list[str] = Field(default_factory=list)
+    # Model-liveness results for the endpoints this job will call. Definite failures are
+    # rejected before a card exists, so these are passed or unverified (shown as warnings).
+    model_checks: list[ModelCheckResult] = Field(default_factory=list)
 
 
 class RecipeSummary(BaseModel):
@@ -723,6 +740,10 @@ class EvalRubricCriterion(BaseModel):
 class EvalJobConfig(BaseModel):
     model_config = {"extra": "allow"}
 
+    # None retains the existing rubric/embedding request contract. The server
+    # chooses execution ownership, never the model or the browser.
+    evaluation: "EvaluationDefinition | None" = None
+
     rubric: list[EvalRubricCriterion] = Field(
         default_factory=list,
         description=(
@@ -835,9 +856,7 @@ class EvalJobConfig(BaseModel):
     )
     label_column: str = Field(
         "label",
-        description=(
-            "Name of the label column in the eval dataset (classification mode)"
-        ),
+        description=("Name of the label column in the eval dataset (classification mode)"),
     )
     anchors_per_class: int = Field(
         16,
@@ -882,6 +901,15 @@ class EvalJobConfig(BaseModel):
                     "class_labels must be unique; duplicate name(s) would merge"
                     f" per-class metrics: {sorted(dupes)}"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def check_rubric_names_unique(self) -> "EvalJobConfig":
+        """The judge's scores are keyed by criterion name, so two criteria with one name
+        would share a single score."""
+        names = [r.name for r in self.rubric]
+        if len(names) != len(set(names)):
+            raise ValueError("rubric criterion names must be unique")
         return self
 
     @model_validator(mode="after")
@@ -961,6 +989,7 @@ class DatasetSplitRequest(BaseModel):
     complement_name: str = Field(
         "", description="Label for the complement dataset (default: derived)"
     )
+
 
 class DatasetMergeRequest(BaseModel):
     """Merge several datasets into one dataset.

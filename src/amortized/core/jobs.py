@@ -186,7 +186,19 @@ async def create_job(
     parent_job_id: str = "",
     user_id: str = "",
     retry_of: str = "",
+    models_checked: bool = False,
+    model_check_report: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    # A job type whose builder declares the LLM endpoints it calls must be created through job
+    # admission (api/job_admission.py), which checks them first. This guard keeps a new route
+    # from bypassing the check by calling create_job directly.
+    from amortized.jobs import get_builder
+
+    if not models_checked and hasattr(get_builder(job_type.value), "model_checks"):
+        raise InvalidJobStateError(
+            f"{job_type.value} jobs must be created through job admission (model check required)"
+        )
+
     if not parent_job_id:
         parent_job_id = config.get("parent_job_id", "")
 
@@ -216,9 +228,7 @@ async def create_job(
     # stored ref-form (small, clone-safe); refs are expanded only at build time.
     prompt_refs = find_prompt_refs(config)
     if prompt_refs:
-        missing = [
-            ref for ref in prompt_refs if await repo.get_prompt_content(ref) is None
-        ]
+        missing = [ref for ref in prompt_refs if await repo.get_prompt_content(ref) is None]
         if missing:
             raise InvalidJobStateError(
                 "config references prompt(s) with no stored text: "
@@ -240,17 +250,42 @@ async def create_job(
     if "parent_job_id" in stored_config:
         stored_config.pop("parent_job_id")
 
-    row = await repo.create_job(
-        job_id=job_id,
-        job_type=job_type,
-        config=stored_config,
-        created_at=now,
-        recipe=recipe,
-        parent_job_id=parent_job_id,
-        user_id=user_id,
-        k8s_namespace=_settings.compute_namespace,
-        retry_of=retry_of,
-    )
+    import amortized.config as config_mod
+    from amortized.integrations.evalhub import runs_on_hub
+
+    hub_owned = job_type == JobType.eval and runs_on_hub(config)
+
+    # The immutable request and outbox appear together, only after create-time
+    # application checks. No remote submission occurs on the HTTP/card path.
+    async def persist() -> dict[str, Any]:
+        result = await repo.create_job(
+            job_id=job_id,
+            job_type=job_type,
+            config=stored_config,
+            created_at=now,
+            recipe=recipe,
+            parent_job_id=parent_job_id,
+            user_id=user_id,
+            k8s_namespace=_settings.compute_namespace,
+            retry_of=retry_of,
+            model_check_report=model_check_report,
+            execution_owner="evalhub" if hub_owned else "native",
+        )
+        if hub_owned:
+            from amortized.db.evalhub import EvalHubRepository
+
+            await EvalHubRepository(repo).create(
+                job_id,
+                config_mod.settings.evalhub_tenant or config_mod.settings.compute_namespace,
+                config_mod.settings.evalhub_url,
+            )
+        return result
+
+    if hub_owned:
+        async with repo.conn.transaction():
+            row = await persist()
+    else:
+        row = await persist()
 
     logger.info("Created %s job %s", job_type.value, job_id)
     return row
@@ -268,7 +303,9 @@ async def list_jobs(
     k8s_namespace: str = "",
 ) -> list[dict[str, Any]]:
     return await repo.list_jobs(
-        status=status, job_type=job_type, k8s_namespace=k8s_namespace,
+        status=status,
+        job_type=job_type,
+        k8s_namespace=k8s_namespace,
     )
 
 
@@ -282,6 +319,11 @@ async def cancel_job(repo: Repository, job_id: str) -> dict[str, Any]:
         raise InvalidJobStateError(f"Cannot cancel job with status '{current_status}'")
     if current_status == JobStatus.cancelled.value:
         return row
+
+    if row.get("execution_owner") == "evalhub":
+        from amortized.integrations.evalhub.lifecycle import request_cancel
+
+        return await request_cancel(repo, row)
 
     now = datetime.now(UTC)
 
@@ -357,5 +399,11 @@ async def delete_job(repo: Repository, job_id: str) -> None:
         raise InvalidJobStateError(
             f"Cannot delete job in state '{row['status']}' — cancel it first"
         )
+    if row.get("execution_owner") == "evalhub":
+        from amortized.db.evalhub import EvalHubRepository
+
+        execution = await EvalHubRepository(repo).get(job_id)
+        if execution and execution["state"] != "finished":
+            raise InvalidJobStateError("Evaluation dependency cleanup is still pending")
     await repo.delete_job(job_id)
     logger.info("Deleted job %s", job_id)

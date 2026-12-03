@@ -13,7 +13,13 @@ import { PromptReviewCard } from "./prompt-review-card"
 import { JobMonitorCard } from "./job-monitor-card"
 import { ThinkingSteps } from "./thinking-steps"
 import { extractJobInfo } from "../utils/parse-tool-result"
+import { rehypeBreakIds } from "../utils/break-ids"
 import { modelDisplayName } from "../models"
+
+// Morty's markdown. Tables stay inside the bubble: long ids wrap at their separators
+// (rehypeBreakIds), and a table still too wide scrolls instead of spilling out.
+const MARKDOWN_CLASS =
+  "prose prose-sm dark:prose-invert max-w-none [&_strong]:text-foreground [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:text-xs [&_table]:rounded-lg [&_th]:px-3 [&_th]:py-1.5 [&_td]:px-3 [&_td]:py-1.5 [&_thead]:bg-muted/50"
 
 const TOOL_XML_RE =
   /<(?:function_calls|function_response|antml:function_calls|antml:invoke)[^>]*>[\s\S]*?<\/(?:function_calls|function_response|antml:function_calls|antml:invoke)>/g
@@ -56,8 +62,10 @@ interface MessageBubbleProps {
   isLatest?: boolean
   thinkingStep?: string | null
   onOptionSelect?: (value: string, messageId?: string) => void
-  onConfirmAction?: () => void
+  onConfirmAction?: (messageId: string) => void
   onRejectAction?: () => void
+  // Resend a blocked-confirmation notice to Morty after automatic delivery failed.
+  onRetryBlockedNotice?: (messageId: string) => void
   onJobComplete?: (jobId: string, jobType: string, status: string, mode?: string) => void
 }
 
@@ -68,6 +76,7 @@ export function MessageBubble({
   onOptionSelect,
   onConfirmAction,
   onRejectAction,
+  onRetryBlockedNotice,
   onJobComplete,
 }: MessageBubbleProps) {
   const isUser = message.role === "user"
@@ -188,7 +197,8 @@ export function MessageBubble({
     !!modelPricing ||
     !!vramEstimate ||
     promptReviews.length > 0 ||
-    (!!message.proposedAction && !!onConfirmAction && !!onRejectAction)
+    (!!message.proposedAction && !!onConfirmAction && !!onRejectAction) ||
+    !!message.actionBlocked
 
   return (
     <div
@@ -205,7 +215,7 @@ export function MessageBubble({
       )}
       <div
         className={cn(
-          "rounded-2xl px-4 py-3 transition-colors duration-200",
+          "min-w-0 rounded-2xl px-4 py-3 transition-colors duration-200",
           (parsedOptions.length > 0 || message.optionCards.length > 0 || jobSubmissions.length > 0) ? "max-w-3xl" : "max-w-2xl",
           isUser
             ? "bg-primary text-primary-foreground rounded-br-md hover:bg-primary/90"
@@ -223,16 +233,16 @@ export function MessageBubble({
           </div>
         )}
         {!isUser && !displayContent && optionsQuestion && (
-          <div className="prose prose-sm dark:prose-invert max-w-none [&_strong]:text-foreground">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>{optionsQuestion}</ReactMarkdown>
+          <div className={MARKDOWN_CLASS}>
+            <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeBreakIds]}>{optionsQuestion}</ReactMarkdown>
           </div>
         )}
         {displayContent && (
           isUser ? (
             <div className="whitespace-pre-wrap text-sm">{displayContent}</div>
           ) : (
-            <div className="prose prose-sm dark:prose-invert max-w-none [&_table]:text-xs [&_th]:px-3 [&_th]:py-1.5 [&_td]:px-3 [&_td]:py-1.5 [&_table]:rounded-lg [&_table]:overflow-hidden [&_thead]:bg-muted/50 [&_strong]:text-foreground">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <div className={MARKDOWN_CLASS}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeBreakIds]}>
                 {displayContent}
               </ReactMarkdown>
             </div>
@@ -264,9 +274,41 @@ export function MessageBubble({
           <div className="mt-3">
             <ActionCard
               action={message.proposedAction}
-              onConfirm={onConfirmAction}
+              onConfirm={() => onConfirmAction(message.id)}
               onReject={onRejectAction}
             />
+          </div>
+        )}
+
+        {message.actionBlocked && (
+          // Shown regardless of whether Morty could be told: the user can always see why the job
+          // wasn't created and fix the configuration.
+          <div
+            className="mt-3 rounded-lg border border-rh-danger/40 bg-rh-danger-light/60 p-3 text-xs dark:bg-rh-danger-dark/30"
+            data-testid="action-blocked"
+          >
+            <p className="font-medium text-rh-danger">Not submitted</p>
+            <p className="mt-1 whitespace-pre-wrap break-words text-foreground">{message.actionBlocked.message}</p>
+            {message.actionBlocked.notify === "sending" && (
+              <p className="mt-1 text-muted-foreground">Letting Morty know…</p>
+            )}
+            {message.actionBlocked.notify === "deferred" && (
+              <p className="mt-1 text-muted-foreground">
+                Morty will be told once the pending job card is confirmed or dismissed.
+              </p>
+            )}
+            {message.actionBlocked.notify === "failed" && onRetryBlockedNotice && (
+              <p className="mt-1 text-muted-foreground">
+                Morty couldn&apos;t be reached.{" "}
+                <button
+                  type="button"
+                  className="font-medium text-primary underline-offset-2 hover:underline"
+                  onClick={() => onRetryBlockedNotice(message.id)}
+                >
+                  Retry
+                </button>
+              </p>
+            )}
           </div>
         )}
 

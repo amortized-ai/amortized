@@ -1,5 +1,5 @@
 import { useCallback, useState, useEffect, useMemo } from "react"
-import { useNavigate } from "react-router"
+import { useNavigate, useSearchParams } from "react-router"
 import { useChat } from "./hooks/use-chat"
 import { useAttachUpload } from "./hooks/use-attach-upload"
 import { useChatStore } from "@/stores/chat-store"
@@ -13,7 +13,6 @@ import { ChatAttach, ChatAttachStatus } from "./components/chat-attach"
 import { ConversationList } from "./components/conversation-list"
 import { PlanProgress } from "./components/plan-progress"
 import { DeleteConversationDialog } from "./components/delete-conversation-dialog"
-import { Button } from "@/components/ui/button"
 import {
   Select,
   SelectContent,
@@ -24,10 +23,12 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Plus, Bot, GripVertical, AlertTriangle } from "lucide-react"
+import { Bot, GripVertical, AlertTriangle } from "lucide-react"
 import { PROVIDER_CATALOG, encodeModelSelection, modelDisplayName, type ProviderInfo } from "./models"
 import { useProviderStatus } from "./api/use-providers"
 import { clearConversationSession } from "@/lib/api-client"
+import { tryStartNewConversation } from "./utils/start-new-conversation"
+import { NEW_CHAT_PARAM } from "@/components/new-chat-link"
 
 import { derivePlan } from "./utils/derive-plan-steps"
 
@@ -44,6 +45,7 @@ function ChatContent({ sendBlockedReason }: { sendBlockedReason?: string }) {
     thinkingStep,
     confirmAction,
     rejectAction,
+    retryBlockedNotice,
     notifyJobComplete,
   } = useChat()
 
@@ -84,6 +86,7 @@ function ChatContent({ sendBlockedReason }: { sendBlockedReason?: string }) {
         onOptionSelect={handleOptionSelect}
         onConfirmAction={confirmAction}
         onRejectAction={rejectAction}
+        onRetryBlockedNotice={retryBlockedNotice}
         onJobComplete={notifyJobComplete}
       />
       {sendBlockedReason && (
@@ -124,7 +127,6 @@ export default function ChatPage() {
     currentConversationId,
     setCurrentConversationId,
     conversations,
-    addConversation,
     deleteConversation,
     replaceAllConversations,
     updateConversationTitle,
@@ -256,41 +258,29 @@ export default function ChatPage() {
   useEffect(() => {
     if (!_hasHydrated) return
     if (conversations.length === 0) {
-      const now = new Date().toISOString()
-      const convId = `conv-${Date.now()}`
-      addConversation({
-        id: convId,
-        title: "New conversation",
-        created_at: now,
-        updated_at: now,
-        messages: [],
-        // Snapshot the global default at creation so this chat doesn't drift when
-        // another chat later changes the global (handleModelChange updates it).
-        model: useSettingsStore.getState().chatModelSelection,
-      })
-      setCurrentConversationId(convId)
+      tryStartNewConversation()
       return
     }
     if (!currentConversationId || !conversations.some((c) => c.id === currentConversationId)) {
       setCurrentConversationId(conversations[0]!.id)
     }
-  }, [_hasHydrated, conversations, currentConversationId, addConversation, setCurrentConversationId])
+  }, [_hasHydrated, conversations, currentConversationId, setCurrentConversationId])
 
-  const handleNewConversation = useCallback(() => {
-    const now = new Date().toISOString()
-    const convId = `conv-${Date.now()}`
-    addConversation({
-      id: convId,
-      title: "New conversation",
-      created_at: now,
-      updated_at: now,
-      messages: [],
-      // Snapshot the global default at creation so this chat doesn't drift when
-      // another chat later changes the global (handleModelChange updates it).
-      model: useSettingsStore.getState().chatModelSelection,
-    })
-    setCurrentConversationId(convId)
-  }, [addConversation, setCurrentConversationId])
+  // `?new` (see NewChatLink) asks for a fresh conversation. Strip it whether or not that worked,
+  // so Back and reload don't start another one and a storage failure can't repeat on every render.
+  const [searchParams, setSearchParams] = useSearchParams()
+  const wantsNewConversation = searchParams.has(NEW_CHAT_PARAM)
+  useEffect(() => {
+    if (!_hasHydrated || !wantsNewConversation) return
+    tryStartNewConversation()
+    setSearchParams(
+      (params) => {
+        params.delete(NEW_CHAT_PARAM)
+        return params
+      },
+      { replace: true },
+    )
+  }, [_hasHydrated, wantsNewConversation, setSearchParams])
 
   const handleSelectConversation = useCallback(
     (id: string) => {
@@ -341,7 +331,7 @@ export default function ChatPage() {
         conversations={conversations}
         activeId={currentConversationId}
         onSelect={handleSelectConversation}
-        onNew={handleNewConversation}
+        onNew={() => tryStartNewConversation({ reusePlaceholder: false })}
         onDelete={handleDeleteConversation}
         onRename={updateConversationTitle}
         width={conversationsPanelWidth}
@@ -399,14 +389,11 @@ export default function ChatPage() {
               <AlertTriangle className="h-3.5 w-3.5 text-destructive" aria-label="Selected model unavailable" />
             )}
           </div>
-          <div className="flex items-center gap-2">
-            <Button size="sm" variant="outline" onClick={handleNewConversation} className="rounded-lg transition-all duration-300 hover:shadow-sm hover:-translate-y-px">
-              <Plus className="mr-1 h-3.5 w-3.5" />
-              New
-            </Button>
-          </div>
         </div>
-        <ChatContent key={currentConversationId ?? "empty"} sendBlockedReason={sendBlockedReason} />
+        {/* Don't mount the previous conversation while a `?new` request is about to switch away. */}
+        {!wantsNewConversation && (
+          <ChatContent key={currentConversationId ?? "empty"} sendBlockedReason={sendBlockedReason} />
+        )}
       </div>
 
       <DeleteConversationDialog

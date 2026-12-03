@@ -1,11 +1,11 @@
 # Training container — universal (all algorithms, CUDA-enabled)
 # Supports: lora_sft, lora_grpo (verl), sft, osft, dpo, kto, gkd, gepa, embedding_sft, classifier_sft
 #
-# Built from the official training-hub v0.12.0 release (PyPI) — ships the CLI (#103),
+# Built from the official training-hub v0.12.1 release (PyPI) — ships the CLI (#103),
 # parquet/CSV support (#151), the embedding-sft subcommand (#152), the embedding_sft
 # parquet int-label fix (#154), sft parquet/CSV support via the shared
-# ensure_messages_jsonl conversion (#155), and the classifier_sft decision/classification-head
-# algorithm + `thub classifier-sft` subcommand (#160). Pinned (not @main) for reproducible builds.
+# ensure_messages_jsonl conversion (#155), the classifier_sft decision/classification-head
+# algorithm + `thub classifier-sft` subcommand (#160), usable verl-backend LoRA adapters. Pinned (not @main) for reproducible builds.
 # The [embedding] extra pulls sentence-transformers, which both `thub embedding-sft`
 # training and the classification eval (classify_eval.py) import at runtime.
 #
@@ -51,15 +51,15 @@ ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu130
 # Skip lora extra — it pulls unsloth which caps transformers<5
 # --ignore-installed needed to bypass distutils system packages
 RUN pip install --no-cache-dir --ignore-installed --break-system-packages \
-    "training-hub[grpo,gepa,embedding]==0.12.0"
+    "training-hub[grpo,gepa,embedding]==0.12.1"
 
 # Install CUDA extensions (flash-attn, mamba-ssm, causal-conv1d) — torch is already installed above
 RUN pip install --no-cache-dir --no-build-isolation --break-system-packages \
-    "training-hub[grpo,gepa,cuda,embedding]==0.12.0"
+    "training-hub[grpo,gepa,cuda,embedding]==0.12.1"
 
 # Reinstall training-hub cleanly (first install with --ignore-installed may be partial)
 RUN pip install --no-cache-dir --force-reinstall --no-deps --break-system-packages \
-    "training-hub[grpo,gepa,embedding]==0.12.0"
+    "training-hub[grpo,gepa,embedding]==0.12.1"
 
 # Extend the constraints file for the HF/NLP stack. vLLM below installs with --ignore-installed,
 # which re-resolves transformers/huggingface-hub against vLLM's own (looser) ranges; without these
@@ -141,7 +141,7 @@ print(f'vllm {version('vllm')}'); \
 print(f'verl {verl.__version__}'); \
 print(f'sentence-transformers {sentence_transformers.__version__}'); \
 print(f'huggingface-hub {huggingface_hub.__version__}'); \
-assert thv == '0.12.0', f'expected training-hub 0.12.0, got {thv}'; \
+assert thv == '0.12.1', f'expected training-hub 0.12.1, got {thv}'; \
 assert torch.__version__.startswith('2.11.0'), f'expected torch 2.11.0, got {torch.__version__}'; \
 assert version('vllm') == '0.24.0', f'expected vllm 0.24.0, got {version('vllm')}'; \
 assert transformers.__version__ == '5.10.4', f'expected transformers 5.10.4 (verl 0.9.1 needs <5.11), got {transformers.__version__}'; \

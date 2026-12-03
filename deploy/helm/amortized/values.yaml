@@ -42,14 +42,57 @@ images:
     repository: ghcr.io/amortized-ai/studio
     tag: latest
     pullPolicy: ""
+  # Standalone model-check service (only with modelCheck.enabled): a small dedicated image
+  # (containers/model-check) built with the same tags as the server. An empty tag follows
+  # images.server.tag, so pinning the server pins this too.
+  modelCheck:
+    repository: ghcr.io/amortized-ai/model-check
+    tag: ""
+    pullPolicy: ""
   opencode:
     repository: ghcr.io/anomalyco/opencode
     tag: latest           # third-party (anomalyco); publishes only :latest, so not sha-pinned here
     pullPolicy: Always    # matches the base manifest
 
+# Model-liveness check: at validate/create time the server checks the LLM endpoints a job will
+# call (eval judge, SDG teacher models), so a misconfigured endpoint is rejected before the job
+# takes a GPU. By default it runs in-process in the server, under a process-wide probe limit.
+# enabled: true deploys it as a separate service instead — for independent scaling or controlled
+# egress. The server sends it provider keys, so it serves verified TLS; only the server may call
+# it (NetworkPolicy). Probes leave from the server's namespace either way, so in-cluster
+# endpoints need a fully qualified <svc>.<ns>.svc URL.
+modelCheck:
+  enabled: false
+  port: 7351
+  tls:
+    # TLS Secret (tls.crt / tls.key) the service serves. Empty: OpenShift's service CA issues
+    # amortized-model-check-tls through the Service's serving-cert annotation.
+    secretName: ""
+    # ConfigMap and key holding the CA the server verifies the service with. The default is the
+    # OpenShift service CA bundle, present in every namespace.
+    caConfigMap: openshift-service-ca.crt
+    caConfigMapKey: service-ca.crt
+  egress:
+    # The checker may reach DNS and public addresses only (private, loopback and link-local
+    # ranges are excluded). Add NetworkPolicy egress rules here for the private model services
+    # it must reach — the MLflow AI Gateway, anything in server.approvedModelUrls — e.g.
+    #   - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: amortized}}}]
+    #     ports: [{protocol: TCP, port: 5000}]
+    extraRules: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      memory: 256Mi
+
 server:
   # AMORTIZED_IMAGE_REGISTRY: registry the server composes job image refs from.
   imageRegistry: ghcr.io/amortized-ai
+  # AMORTIZED_APPROVED_MODEL_URLS: model endpoint URL prefixes an eval may name directly as a
+  # literal base_url (e.g. https://vllm.models.svc:8000/v1). Configured providers and the MLflow
+  # AI Gateway are always allowed; any other URL is rejected before the platform requests it.
+  approvedModelUrls: []
   # AMORTIZED_DATA_DIR: mount path for the server's working data.
   dataDir: /data
   # Job orchestration (worker concurrency). maxConcurrentJobs bounds how many jobs the
@@ -70,6 +113,42 @@ server:
   extraVolumes: []
   extraVolumeMounts: []
   hostAliases: []
+
+evalhub:
+  # Empty URL retains the native migration path for new jobs. Historical owners
+  # never change. Connect to the authenticated HTTPS service, not its internal port.
+  # Needs an https MLflow with workspaces and mlflow.enterprise.enabled=true (even if
+  # that MLflow has no login): Hub saves into the jobsNamespace workspace, and without
+  # it validation refuses every Hub evaluation. The bundled MLflow has no workspaces.
+  url: ""
+  # false sends new evaluations to the native engine while evaluations already on Hub are
+  # still followed to completion. To turn Hub off, set this first, wait until no Hub
+  # evaluation is running, then clear url (docs/evalhub.md).
+  acceptNewJobs: true
+  tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  caConfigMap: ""
+  caKey: service-ca.crt
+  stagingBucket: ""
+  s3Secret: amortized-s3
+  pollInterval: 3
+  preparationTimeout: 1800
+  taskProvider: amortized
+  experiment: amortized/evaluation
+  # Installed operator owns the Go server, TLS/auth proxy, and runtime helpers.
+  # These optional resources register a dedicated instance and pinned providers.
+  operator:
+    createInstance: false
+    # The Hub instance's name, also when createInstance is false: the chart's user Role
+    # grants access to this Hub only.
+    name: evalhub
+    # The Hub's own namespace, not namespace or jobsNamespace: the chart's Hub is
+    # multi-tenant and serves the jobs namespace as a tenant.
+    namespace: ""
+    databaseSecret: "" # Secret with db-url in instance namespace; separate Hub DB
+    createProviders: false
+    namespaceForProviders: "" # installed TrustyAI operator namespace
+    taskAdapterImage: "" # required immutable ghcr.io/amortized-ai/evalhub-adapter@sha256:...
+    jobServiceAccount: "" # actual operator-created adapter/sidecar SA for MLflow
 
 studio:
   # Deploy the bundled Studio (Deployment + Service). Set false when a front-end
@@ -207,7 +286,8 @@ mlflow:
   # bearer token over a cleartext URI.
   enterprise:
     enabled: false
-    # X-MLFLOW-WORKSPACE header. Empty => the application namespace (.Values.namespace).
+    # X-MLFLOW-WORKSPACE header. Empty => jobsNamespace when Eval Hub is on (evalhub.url set;
+    # Hub logs into its job namespace and anything else is rejected), else .Values.namespace.
     workspace: ""
     # Bearer-token file (a Kubernetes SA token). The default projected SA token is auto-mounted
     # and rotated in place; the client re-reads it per request.
@@ -227,6 +307,7 @@ mlflow:
 # the app's S3 is unused (artifacts flow through MLflow), so these are OPTIONAL there.
 s3:
   bucket: amortized
+  region: us-east-1
   endpoint: ""      # e.g. https://s3.us-east-1.amazonaws.com
   accessKey: ""
   secretKey: ""

@@ -12,7 +12,7 @@ import {
   EmptyDescription,
 } from "@/components/ui/empty"
 import { ClipboardCheck, MessageSquare } from "lucide-react"
-import { Link } from "react-router"
+import { NewChatLink } from "@/components/new-chat-link"
 import { useEvaluations } from "./api/use-evaluations"
 import { EvaluationTable } from "./components/evaluation-table"
 import { EvaluationDetailPanel } from "./components/evaluation-detail-panel"
@@ -102,9 +102,9 @@ export default function EvaluationPage() {
           </div>
           <p className="text-xs text-muted-foreground border-t pt-3">
             Click a row to compare models.{" "}
-            <Link to="/chat" className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
+            <NewChatLink className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:text-foreground transition-colors">
               Start an evaluation <ClipboardCheck className="h-2.5 w-2.5" />
-            </Link>
+            </NewChatLink>
           </p>
         </div>
       </div>

@@ -50,6 +50,35 @@ const GPU_PER_USER = process.env.GPU_PER_USER || '1';
 // diverge — parseInt("2gpu") would otherwise set budget=2 while the quota stayed "2gpu".
 const GPU_BUDGET = /^(0|[1-9]\d*)$/.test(GPU_PER_USER) ? Number(GPU_PER_USER) : 1;
 
+// Eval Hub (optional): a multi-tenant Hub installed or reused by the deployer. When set, each
+// new user namespace is labelled a Hub tenant, so the TrustyAI operator (RHOAI 3.6) creates the
+// Hub's job ServiceAccount, its RBAC and the MLflow CA bundle there, and the server sends
+// evaluations to the Hub. Hub jobs stage datasets in S3, so the user's stack also gets its own
+// MinIO. Empty EVALHUB_URL => evaluations run on the native engine.
+const EVALHUB_URL = process.env.EVALHUB_URL || '';
+const EVALHUB_NAME = process.env.EVALHUB_NAME || 'evalhub';
+const EVALHUB_NAMESPACE = process.env.EVALHUB_NAMESPACE || '';
+// Verifies the Hub's TLS certificate. The Hub's serving cert is signed by the service CA, which
+// OpenShift publishes in every namespace.
+const EVALHUB_CA_CONFIGMAP = process.env.EVALHUB_CA_CONFIGMAP || 'openshift-service-ca.crt';
+const EVALHUB_TENANT_LABEL = 'evalhub.trustyai.opendatahub.io/tenant';
+// The chart's MinIO image default is no longer publicly pullable; the deployer pins one.
+const MINIO_IMAGE = process.env.MINIO_IMAGE || '';
+const MINIO_SIZE = process.env.MINIO_SIZE || '20Gi';
+const MINIO_ROOT_USER = 'amortized';
+// Per-user MinIO root password, generated once by the provisioner (provision.js).
+const MINIO_ROOT_SECRET = 'amortized-minio-root';
+// Both are needed: the namespace names the job ServiceAccount the operator creates.
+const HUB_ENABLED = Boolean(EVALHUB_URL && EVALHUB_NAMESPACE);
+if (EVALHUB_URL && !EVALHUB_NAMESPACE) {
+  console.error('EVALHUB_URL is set without EVALHUB_NAMESPACE; Eval Hub stays off for new users');
+}
+// The operator's name for that ServiceAccount (`<hub>-<hub namespace>-job`); the chart binds it
+// to the user's MLflow workspace.
+function hubJobServiceAccount() {
+  return `${EVALHUB_NAME}-${EVALHUB_NAMESPACE}-job`;
+}
+
 const labels = { app: 'amortized', 'app.kubernetes.io/managed-by': 'studio-gateway' };
 
 function slugFor(ns) {
@@ -82,15 +111,18 @@ function mtlsCertsPresent() {
  * @param {string}  opts.gatewayIP     OpenShell gateway ClusterIP (resolved at runtime)
  * @param {boolean} opts.hasModelKey   wire the per-user BYOK key into the server env
  *                                     (via teacherKeys) so list_models + SDG teacher work
+ * @param {string}  opts.minioPassword the user's MinIO root password; with Eval Hub on, the
+ *                                     stack gets its own MinIO as the Hub staging bucket
  */
-function userValues(ns, { mortyEnabled = false, gatewayIP = '', hasModelKey = false } = {}) {
+function userValues(ns, { mortyEnabled = false, gatewayIP = '', hasModelKey = false, minioPassword = '' } = {}) {
   const values = {
     namespace: ns,
     jobsNamespace: ns,
     createNamespaces: false,
     security: { runAsNonRoot: true },
     // Per-user Postgres (app DB) stays bundled; app S3/MinIO is unused under
-    // enterprise MLflow (jobs log through the MLflow artifact proxy, AD-3).
+    // enterprise MLflow (jobs log through the MLflow artifact proxy, AD-3), unless
+    // Eval Hub is on (below).
     dataStores: { bundled: true },
     minio: { bundled: false },
     mlflow: { enterprise: { enabled: true }, trackingUri: MLFLOW_TRACKING_URI },
@@ -131,6 +163,22 @@ function userValues(ns, { mortyEnabled = false, gatewayIP = '', hasModelKey = fa
   if (hasModelKey) values.teacherKeys = { existingSecret: MODEL_KEY_SECRET };
   else if (TEACHER_KEYS_DIR) values.teacherKeys = { existingSecret: TEACHER_KEYS_SECRET };
   if (SERVER_IMAGE_TAG) values.images = { server: { tag: SERVER_IMAGE_TAG } };
+  if (HUB_ENABLED) {
+    if (!minioPassword) throw new Error('Eval Hub is on but no MinIO password was given');
+    values.evalhub = {
+      url: EVALHUB_URL,
+      caConfigMap: EVALHUB_CA_CONFIGMAP,
+      operator: { name: EVALHUB_NAME, jobServiceAccount: hubJobServiceAccount() },
+    };
+    // The chart creates the staging bucket (s3.bucket) in this MinIO.
+    values.minio = {
+      bundled: true,
+      rootUser: MINIO_ROOT_USER,
+      rootPassword: minioPassword,
+      persistence: { size: MINIO_SIZE },
+      ...(MINIO_IMAGE ? { image: MINIO_IMAGE } : {}),
+    };
+  }
   return values;
 }
 
@@ -140,7 +188,11 @@ function namespaceManifest(ns, user) {
     kind: 'Namespace',
     metadata: {
       name: ns,
-      labels: { ...labels, 'amortized.ai/owner': sanitizeLabel(user) },
+      labels: {
+        ...labels,
+        'amortized.ai/owner': sanitizeLabel(user),
+        ...(HUB_ENABLED ? { [EVALHUB_TENANT_LABEL]: 'true' } : {}),
+      },
       annotations: { 'amortized.ai/owner': user },
     },
   };
@@ -199,4 +251,6 @@ function residualObjects(ns, user) {
   ].filter(Boolean);
 }
 
-module.exports = { userValues, residualObjects, mortyName, MODEL_KEY_SECRET };
+module.exports = {
+  userValues, residualObjects, mortyName, MODEL_KEY_SECRET, HUB_ENABLED, MINIO_ROOT_SECRET,
+};

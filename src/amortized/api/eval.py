@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import APIRouter, Query
 
 import amortized.config as config_mod
-from amortized.core.mlflow_client import MLflowClient
+from amortized.core.mlflow_client import MLflowClient, gateway_mlflow_client
 
 logger = logging.getLogger("amortized.api.eval")
 
@@ -22,7 +22,8 @@ router = APIRouter(prefix="/api/v1/eval", tags=["eval"])
         "Suggest eval endpoints: model-name defaults for a training job"
         " (base from its config, tuned from its registered model) and any"
         " pre-registered serving endpoints (known_endpoints; empty when none"
-        " are configured). A model from list_models is evaluated with"
+        " are configured; use an entry's base_url and model as-is). A model from"
+        " list_models is evaluated with"
         " endpoint.base_url set to its provider name. Eval jobs with a"
         " training_job_id or model_name_or_path serve the model themselves."
     ),
@@ -42,13 +43,16 @@ async def get_eval_endpoint_suggestions(
     # --- Known serving endpoints: models behind the MLflow AI Gateway ---
     tracking_uri = config_mod.settings.mlflow_tracking_uri
     gateway_url = config_mod.settings.gateway_url
-    if tracking_uri and gateway_url:
+    gateway_client = gateway_mlflow_client() if gateway_url else None
+    if gateway_client is not None:
         try:
-            client = MLflowClient(tracking_uri)
-            gateway_models = await client.list_gateway_models()
+            gateway_models = await gateway_client.list_gateway_models()
             suggestions["known_endpoints"] = [
                 {
                     "name": m.get("name", ""),
+                    # The value an eval endpoint's `model` must be: the gateway routes by
+                    # endpoint name, so the underlying model_name 404s there.
+                    "model": m.get("name", ""),
                     "provider": m.get("provider", ""),
                     "model_name": m.get("model_name", ""),
                     "base_url": gateway_url,
