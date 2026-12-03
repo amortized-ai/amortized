@@ -940,13 +940,14 @@ class TestRetryEvalJob:
             ({"rubric": []}, "at least one rubric criterion"),
         ],
     )
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
     async def test_retry_validates_the_merged_config_structure(
-        self, client: httpx.AsyncClient, overrides: dict[str, Any], expected: str
+        self, client: httpx.AsyncClient, overrides: dict[str, Any], expected: str, suffix: str
     ) -> None:
         # Overrides skip request validation; a broken merge must be a 422, not a queued job
-        # that fails in the builder.
+        # that fails in the builder (nor a card for one).
         job_id = await self._seed_failed_eval(client)
-        response = await client.post(f"/api/v1/jobs/{job_id}/retry", json=overrides)
+        response = await client.post(f"/api/v1/jobs/{job_id}/{suffix}", json=overrides)
         assert response.status_code == 422, response.text
         assert expected in response.text
 
@@ -1024,6 +1025,64 @@ class TestRetryEvalJob:
         assert "judge.base_url is neither" in response.text
 
     @pytest.mark.asyncio
+    async def test_validate_retry_shows_the_config_the_retry_creates(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # Morty can't create a retry: it validates one, and the user's Confirm sends the card's
+        # retry_overrides to the retry endpoint. Both clone the same stored config, so the job
+        # gets exactly the config the card showed.
+        job_id = await self._seed_failed_eval(client)
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            jobs_before = await conn.fetchval("SELECT count(*) FROM jobs")
+        response = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert response.status_code == 200, response.text
+        card = response.json()
+        assert card["valid"] is True
+        assert card["job_type"] == "eval"
+        assert card["retry_of"] == job_id
+        assert card["retry_overrides"] == {}
+        assert "eval_data_path" not in card["config"]
+        assert card["config"]["topic"] == "rfe"
+        async with _db_conn._pool.acquire() as conn:
+            assert await conn.fetchval("SELECT count(*) FROM jobs") == jobs_before
+
+        created = await client.post(f"/api/v1/jobs/{job_id}/retry", json=card["retry_overrides"])
+        assert created.status_code == 201, created.text
+        assert created.json()["retry_of"] == job_id
+        assert created.json()["config"] == card["config"]
+
+    @pytest.mark.asyncio
+    async def test_validate_retry_card_carries_its_overrides(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO jobs
+                       (id, type, status, config, request_config, created_at)
+                   VALUES ('sdg-retry-3', 'sdg', 'cancelled',
+                           '{"topic": "rfe", "num_records": 100}'::jsonb,
+                           '{"topic": "rfe", "num_records": 100}'::jsonb, now())"""
+            )
+        response = await client.post(
+            "/api/v1/jobs/sdg-retry-3/retry/validate", json={"num_records": 2000}
+        )
+        assert response.status_code == 200, response.text
+        card = response.json()
+        assert card["job_type"] == "sdg"
+        assert card["retry_overrides"] == {"num_records": 2000}
+        assert card["config"]["num_records"] == 2000
+
+        created = await client.post(
+            "/api/v1/jobs/sdg-retry-3/retry", json=card["retry_overrides"]
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["config"] == card["config"]
+
+    @pytest.mark.asyncio
     async def test_retry_legacy_row_strips_runtime_keys(self, client: httpx.AsyncClient) -> None:
         """Rows whose snapshot was taken from a resolved config (the
         migration's best-effort backfill) still lose the runtime keys —
@@ -1055,9 +1114,12 @@ class TestRetryEvalJob:
         assert retried["config"]["rubric"] == criteria
 
     @pytest.mark.asyncio
-    async def test_retry_requires_failed_status(self, client: httpx.AsyncClient) -> None:
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
+    async def test_retry_requires_failed_status(
+        self, client: httpx.AsyncClient, suffix: str
+    ) -> None:
         job_id = (await _create_eval(client)).json()["id"]  # queued
-        response = await client.post(f"/api/v1/jobs/{job_id}/retry")
+        response = await client.post(f"/api/v1/jobs/{job_id}/{suffix}")
         assert response.status_code == 422
         assert "only failed or cancelled" in response.json()["message"]
 
@@ -1084,6 +1146,35 @@ class TestRetryEvalJob:
         # An unchanged rerun reproduces the original volume — num_records is a
         # non-recipe field the clone strips, so the retry path restores it from source.
         assert new_job["config"]["num_records"] == 100
+
+    @pytest.mark.asyncio
+    async def test_retry_keeps_sdg_preview_mode(self, client: httpx.AsyncClient) -> None:
+        # The clone strips mode along with num_records. An unchanged retry of a preview must
+        # stay a ~10-row preview, not run the full count; an override still wins.
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO jobs
+                       (id, type, status, config, request_config, created_at)
+                   VALUES ('sdg-preview', 'sdg', 'cancelled',
+                           '{"topic": "rfe", "num_records": 100, "mode": "preview"}'::jsonb,
+                           '{"topic": "rfe", "num_records": 100, "mode": "preview"}'::jsonb,
+                           now())"""
+            )
+        card = (await client.post("/api/v1/jobs/sdg-preview/retry/validate")).json()
+        assert card["config"]["mode"] == "preview"
+        assert card["config"]["num_records"] == 100
+        created = await client.post(
+            "/api/v1/jobs/sdg-preview/retry", json=card["retry_overrides"]
+        )
+        assert created.status_code == 201, created.text
+        assert created.json()["config"] == card["config"]
+
+        overridden = await client.post(
+            "/api/v1/jobs/sdg-preview/retry/validate", json={"mode": "create"}
+        )
+        assert overridden.json()["config"]["mode"] == "create"
 
     @pytest.mark.asyncio
     async def test_retry_keeps_supported_legacy_sdg_configs(
@@ -1154,7 +1245,10 @@ class TestRetryEvalJob:
         assert response.json()["config"]["num_records"] == 2000
 
     @pytest.mark.asyncio
-    async def test_retry_validates_overridden_parent(self, client: httpx.AsyncClient) -> None:
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
+    async def test_retry_validates_overridden_parent(
+        self, client: httpx.AsyncClient, suffix: str
+    ) -> None:
         # A parent_job_id override must be validated: core_create_job pulls the parent
         # from config when the arg is empty, so an unvalidated override would link the
         # retry to a missing parent. The original job has no parent and a standalone
@@ -1176,14 +1270,17 @@ class TestRetryEvalJob:
                 ),
             )
         response = await client.post(
-            "/api/v1/jobs/eval-retry-parent/retry",
+            f"/api/v1/jobs/eval-retry-parent/{suffix}",
             json={"parent_job_id": "ghost-parent"},
         )
         assert response.status_code == 422, response.text
         assert "ghost-parent" in response.json()["message"]
 
     @pytest.mark.asyncio
-    async def test_retry_rejects_unsupported_type(self, client: httpx.AsyncClient) -> None:
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
+    async def test_retry_rejects_unsupported_type(
+        self, client: httpx.AsyncClient, suffix: str
+    ) -> None:
         import amortized.db.connection as _db_conn
 
         async with _db_conn._pool.acquire() as conn:
@@ -1191,13 +1288,14 @@ class TestRetryEvalJob:
                 """INSERT INTO jobs (id, type, status, config, created_at)
                    VALUES ('serve-1', 'serve', 'failed', '{}', now())"""
             )
-        response = await client.post("/api/v1/jobs/serve-1/retry")
+        response = await client.post(f"/api/v1/jobs/serve-1/{suffix}")
         assert response.status_code == 422
         assert "cannot be retried" in response.json()["message"]
 
     @pytest.mark.asyncio
-    async def test_retry_unknown_job_404(self, client: httpx.AsyncClient) -> None:
-        response = await client.post("/api/v1/jobs/missing/retry")
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
+    async def test_retry_unknown_job_404(self, client: httpx.AsyncClient, suffix: str) -> None:
+        response = await client.post(f"/api/v1/jobs/missing/{suffix}")
         assert response.status_code == 404
 
 

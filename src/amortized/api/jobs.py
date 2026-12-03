@@ -6,6 +6,8 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from typing import Any
 
@@ -961,34 +963,33 @@ async def _eval_static_errors(
     return errors
 
 
-@router.post(
-    "/{job_id}/retry",
-    status_code=201,
-    response_model=Job,
-    operation_id="retry_job",
-    responses=_ADMISSION_422,
-    summary=(
-        "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) by"
-        " cloning its original request config. With no overrides it re-runs"
-        " the job UNCHANGED (for eval the new scores land in the same"
-        " Evaluation tab comparison group); pass `overrides` to change"
-        " specific knobs (e.g. num_train_epochs, num_records). The caller"
-        " confirms before this creates the job — it is not a silent dispatch."
-    ),
-)
-async def retry_job(
-    job_id: str,
-    http_request: Request,
-    overrides: dict[str, Any] | None = None,
-) -> Job:
-    """Clone a failed/cancelled job's original config into a new job of the same type.
+@dataclass
+class _RetryPlan:
+    """A failed or cancelled job's config, cloned into the job its retry creates."""
 
-    Generalized from the former eval-only path: the shared mirror.clone drops each
-    type's runtime/lineage fields from the pre-dispatch snapshot and applies any
-    caller `overrides` (the rerun-with-a-tweak case). The frontend gates this behind
-    a confirmation step, so re-running an expensive training/SDG job is never a
-    single misclick. Goes through job admission, so the retried job's LLM endpoints are
-    checked exactly like a fresh create."""
+    job_type: JobType
+    config: dict[str, Any]
+    parent_job_id: str
+    recipe: str
+    user_id: str
+    # Non-fatal findings from prechecks (training's model-source check); the card shows them.
+    warnings: list[str] = dataclass_field(default_factory=list)
+
+    async def prechecks(self, repo: Repository) -> list[str]:
+        """Per-type validation, mirroring each create endpoint (SDG has none at this layer)."""
+        if self.job_type == JobType.training:
+            errors = await _validate_training_data(self.config, self.parent_job_id, repo.conn)
+            model_errors, self.warnings = await _validate_model_source(self.config, repo.conn)
+            return [*errors, *model_errors]
+        if self.job_type == JobType.eval:
+            return await _eval_static_errors(self.config, self.parent_job_id, repo.conn)
+        return []
+
+
+async def _plan_retry(job_id: str, overrides: dict[str, Any] | None) -> _RetryPlan:
+    """Clone a failed/cancelled job's original config for a retry. validate_retry_job and
+    retry_job both run this on the same stored job and overrides, so the confirmation card
+    shows the config the confirmed retry is created with."""
     async with get_pool().acquire() as conn:
         job = await Repository(conn).get_job(job_id)
     if job is None:
@@ -1020,14 +1021,16 @@ async def retry_job(
     source = snapshot if isinstance(snapshot, dict) and snapshot else job.get("config")
     config = mirror.clone(source, spec, overrides=overrides)
 
-    # SDG strips num_records as a non-recipe field (so the preview->full gate and
+    # SDG strips num_records and mode as non-recipe fields (so the preview->full gate and
     # clone-for-eval treat sample size as free). A retry reproduces the original run,
-    # though — restore its count unless the caller overrode it, else the builder's
-    # default (100) silently shrinks an unchanged rerun.
-    if job_type == JobType.sdg.value and "num_records" not in config:
-        src_records = mirror.coerce_config(source).get("num_records")
-        if src_records is not None:
-            config["num_records"] = src_records
+    # though — restore both unless the caller overrode them, else the builder's defaults
+    # (100 records, mode create) silently resize an unchanged rerun: a preview retry would
+    # run in full.
+    if job_type == JobType.sdg.value:
+        src = mirror.coerce_config(source)
+        for key in ("num_records", "mode"):
+            if key not in config and src.get(key) is not None:
+                config[key] = src[key]
 
     # Overrides skip request validation: normalize the merged config as its create request would
     # be (expanding config_json too) before anything below reads it.
@@ -1046,41 +1049,131 @@ async def retry_job(
     if job_type == JobType.training.value and parent_job_id and config.get("data_run_id"):
         parent_job_id = ""
         config.pop("parent_job_id", None)
+    return _RetryPlan(
+        job_type=JobType(job_type),
+        config=config,
+        parent_job_id=parent_job_id,
+        recipe=str(job.get("recipe") or ""),
+        user_id=str(job.get("user_id") or ""),
+    )
 
-    # Per-type validation mirrors each create endpoint (SDG has none at this layer).
-    async def prechecks(repo: Repository) -> list[str]:
-        if job_type == JobType.training.value:
-            return await _validate_training_data(config, parent_job_id, repo.conn)
-        if job_type == JobType.eval.value:
-            return await _eval_static_errors(config, parent_job_id, repo.conn)
-        return []
+
+@router.post(
+    "/{job_id}/retry",
+    status_code=201,
+    response_model=Job,
+    operation_id="retry_job",
+    responses=_ADMISSION_422,
+    summary=(
+        "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) by cloning its original"
+        " request config, with `overrides` applied. Called by the frontend when the user"
+        " confirms the card validate_retry_job rendered."
+    ),
+)
+async def retry_job(
+    job_id: str,
+    http_request: Request,
+    overrides: dict[str, Any] | None = None,
+) -> Job:
+    """Clone a failed/cancelled job's original config into a new job of the same type.
+
+    Generalized from the former eval-only path: the shared mirror.clone drops each
+    type's runtime/lineage fields from the pre-dispatch snapshot and applies any
+    caller `overrides` (the rerun-with-a-tweak case). Morty can't call this: it calls
+    validate_retry_job, and the user's Confirm on that card calls this. Goes through job
+    admission, so the retried job's LLM endpoints are checked exactly like a fresh create."""
+    plan = await _plan_retry(job_id, overrides)
+    config, parent_job_id = plan.config, plan.parent_job_id
 
     async def before_insert(repo: Repository) -> None:
-        if job_type == JobType.eval.value:
+        if plan.job_type == JobType.eval:
             await _persist_metric_set(config, parent_job_id, repo.conn)
 
-    user_id = http_request.headers.get("X-Forwarded-User", "") or job.get("user_id", "")
+    user_id = http_request.headers.get("X-Forwarded-User", "") or plan.user_id
     row, _ = await admit_job(
-        JobType(job_type),
+        plan.job_type,
         config,
-        recipe=job.get("recipe", ""),
+        recipe=plan.recipe,
         parent_job_id=parent_job_id,
         user_id=user_id,
         retry_of=job_id,
-        prechecks=prechecks,
+        prechecks=plan.prechecks,
         dependencies=_locked_dependency_check(
             config,
             parent_job_id,
-            {"training": "data_run_id", "eval": "eval_data_run_id"}.get(job_type, ""),
-            training=job_type == JobType.training.value,
+            {"training": "data_run_id", "eval": "eval_data_run_id"}.get(plan.job_type.value, ""),
+            training=plan.job_type == JobType.training,
         ),
         before_insert=before_insert,
     )
 
-    logger.info("Retrying %s job %s as %s", job_type, job_id[:8], row["id"][:8])
+    for w in plan.warnings:
+        logger.warning("%s job retry validation: %s", plan.job_type.value, w)
+    logger.info("Retrying %s job %s as %s", plan.job_type.value, job_id[:8], row["id"][:8])
     response = _job_response(row)
     _strip_eval_api_keys(response)
     return response
+
+
+@router.post(
+    "/{job_id}/retry/validate",
+    response_model=ValidatedJobConfig,
+    operation_id="validate_retry_job",
+    responses=_ADMISSION_422,
+    summary=(
+        "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) UNCHANGED: clones its"
+        " original request config and presents it for user confirmation (for eval the new"
+        " scores land in the same Evaluation tab comparison group). The UI renders a"
+        " confirmation card; the user clicks confirm to submit the retry. To change settings,"
+        " validate a new config with the job type's validate tool instead. Do NOT call"
+        " signal_subagent_completion in this turn — wait for the user."
+    ),
+)
+async def validate_retry_job(
+    job_id: str,
+    overrides: dict[str, Any] | None = None,
+) -> ValidatedJobConfig:
+    """Validate a retry without creating it: the checks retry_job runs before its insert, and
+    the facts the confirmation card shows."""
+    plan = await _plan_retry(job_id, overrides)
+    config, parent_job_id = plan.config, plan.parent_job_id
+    credential_error = inline_credential_error(config)
+    if credential_error:
+        raise HTTPException(status_code=422, detail=[credential_error])
+    async with get_pool().acquire() as conn:
+        errors = await plan.prechecks(Repository(conn))
+    # After the prechecks, as in admission: they can stamp fields the GPU estimate reads.
+    budget_error = gpu_budget_error(plan.job_type, config)
+    if budget_error:
+        errors.append(budget_error)
+    if errors:
+        raise HTTPException(status_code=422, detail=errors)
+    model_checks = await check_models_or_raise(plan.job_type.value, config)
+
+    # The parent is shown on its own, and create_job takes it out of the stored config.
+    config.pop("parent_job_id", None)
+    card = ValidatedJobConfig(
+        job_type=plan.job_type,
+        config=config,
+        parent_job_id=parent_job_id,
+        warnings=plan.warnings,
+        retry_of=job_id,
+        retry_overrides=overrides or {},
+        model_checks=_model_check_views(model_checks),
+    )
+    if plan.job_type == JobType.sdg:
+        card.prompts = _recipe_prompts(await _sdg_display_config(config))
+        card.output_prompt = next((p.text for p in card.prompts if p.role == "output"), None)
+        return card
+    data_key = "data_run_id" if plan.job_type == JobType.training else "eval_data_run_id"
+    async with get_pool().acquire() as conn:
+        data_run = str(config.get(data_key) or "") or await _resolve_data_run(
+            Repository(conn), parent_job_id, ""
+        )
+    card.data_record_count = await _dataset_record_count(data_run)
+    if plan.job_type == JobType.training:
+        card.trainer_default_fields = _trainer_default_fields(config)
+    return card
 
 
 # ---------------------------------------------------------------------------
@@ -1108,27 +1201,7 @@ async def validate_sdg_job(
     credential_error = inline_credential_error(config)
     if credential_error:
         raise HTTPException(status_code=422, detail=credential_error)
-    # The config stores `<prompt:...>` refs (small at emission); resolve them to full
-    # text for the review card only, keeping `config` ref-form for create to store.
-    # Fail closed if a ref has no stored prompt — the card must show real text.
-    refs = find_prompt_refs(config)
-    display_config = config
-    if refs:
-        async with get_pool().acquire() as conn:
-            repo = Repository(conn)
-            contents = {rid: await repo.get_prompt_content(rid) for rid in refs}
-        missing = sorted(rid for rid, text in contents.items() if text is None)
-        if missing:
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    "SDG config references prompt(s) with no stored text: "
-                    + ", ".join(missing)
-                    + " — call show_prompt with the full text first, then use the"
-                    " returned <prompt:...> reference in the config."
-                ),
-            )
-        display_config = resolve_prompt_refs(config, contents.get)
+    display_config = await _sdg_display_config(config)
     model_checks = await check_models_or_raise(JobType.sdg.value, config)
     prompts = _recipe_prompts(display_config)
     output = next((p.text for p in prompts if p.role == "output"), None)
@@ -1144,6 +1217,31 @@ async def validate_sdg_job(
 
 def _model_check_views(results: list[CheckResult]) -> list[ModelCheckResult]:
     return [ModelCheckResult(**r.to_dict()) for r in results]
+
+
+async def _sdg_display_config(config: dict[str, Any]) -> dict[str, Any]:
+    """The config stores `<prompt:...>` refs (small at emission); resolve them to full text for
+    the review card only, keeping `config` ref-form for create to store. Fails closed (422) if a
+    ref has no stored prompt — the card must show real text."""
+    refs = find_prompt_refs(config)
+    if not refs:
+        return config
+    async with get_pool().acquire() as conn:
+        repo = Repository(conn)
+        contents = {rid: await repo.get_prompt_content(rid) for rid in refs}
+    missing = sorted(rid for rid, text in contents.items() if text is None)
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "SDG config references prompt(s) with no stored text: "
+                + ", ".join(missing)
+                + " — call show_prompt with the full text first, then use the"
+                " returned <prompt:...> reference in the config."
+            ),
+        )
+    resolved: dict[str, Any] = resolve_prompt_refs(config, contents.get)
+    return resolved
 
 
 def _output_column_name(config: dict[str, Any]) -> str | None:

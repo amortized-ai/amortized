@@ -85,6 +85,10 @@ export interface ValidatedJobConfig {
   outputPrompt: string | null
   prompts: PromptView[]
   modelChecks: ModelCheckResult[]
+  // validate_retry_job: the failed or cancelled job the card retries, and the overrides its
+  // config was cloned with. Confirm sends these to that job's retry endpoint.
+  retryOf: string
+  retryOverrides: Record<string, unknown>
 }
 
 const MODEL_CHECK_OUTCOMES = new Set(["passed", "failed", "unverified"])
@@ -127,6 +131,11 @@ export function extractValidatedJobConfig(result: string): ValidatedJobConfig | 
         typeof obj.output_prompt === "string" ? obj.output_prompt : null,
       prompts: extractPromptViews(obj.prompts),
       modelChecks: extractModelChecks(obj.model_checks),
+      retryOf: typeof obj.retry_of === "string" ? obj.retry_of : "",
+      retryOverrides:
+        obj.retry_overrides && typeof obj.retry_overrides === "object" && !Array.isArray(obj.retry_overrides)
+          ? (obj.retry_overrides as Record<string, unknown>)
+          : {},
     }
   }
   return null
@@ -137,4 +146,14 @@ export const VALIDATE_TO_CREATE_ENDPOINT: Record<string, string> = {
   validate_training_job: "/api/v1/jobs/training",
   validate_eval_job: "/api/v1/jobs/eval",
   validate_recipe_job: "/api/v1/jobs/recipe",
+  // The retried job's own endpoint, filled in from the result's retry_of (confirmEndpoint).
+  validate_retry_job: "/api/v1/jobs/{job_id}/retry",
+}
+
+// Where Confirm sends a validated card: a retry card goes to the retried job's retry endpoint.
+export function confirmEndpoint(tool: string, validated: ValidatedJobConfig): string | null {
+  const endpoint = VALIDATE_TO_CREATE_ENDPOINT[tool]
+  if (!endpoint) return null
+  if (tool !== "validate_retry_job") return endpoint
+  return validated.retryOf ? endpoint.replace("{job_id}", encodeURIComponent(validated.retryOf)) : null
 }

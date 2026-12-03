@@ -369,6 +369,11 @@ class ValidatedJobConfig(BaseModel):
     # Model-liveness results for the endpoints this job will call. Definite failures are
     # rejected before a card exists, so these are passed or unverified (shown as warnings).
     model_checks: list[ModelCheckResult] = Field(default_factory=list)
+    # Set by validate_retry_job: the failed or cancelled job to retry and the overrides `config`
+    # was cloned with. The card's Confirm sends these to that job's retry endpoint, which clones
+    # the same stored config again, so the job gets the config the card showed.
+    retry_of: str = ""
+    retry_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class RecipeSummary(BaseModel):

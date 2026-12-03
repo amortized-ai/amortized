@@ -740,6 +740,52 @@ describe("useChat — validate retry keeps the confirmation card", () => {
   })
 })
 
+describe("useChat — a retry is confirmed like a new job", () => {
+  it("renders a retry card and Confirm creates the retry, which Studio then tracks", async () => {
+    const { fetchSessionMessages, createJob } = await import("@/lib/api-client")
+    mockResponse.parts = [{ type: "text", text: "Here is the original config." }]
+    ;(fetchSessionMessages as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { info: { role: "user" }, parts: [] },
+      {
+        info: { role: "assistant" },
+        parts: [
+          {
+            type: "tool",
+            tool: "amortized_validate_retry_job",
+            output: JSON.stringify({
+              valid: true,
+              job_type: "training",
+              config: { model_name_or_path: "Qwen/Qwen3.5-0.8B", num_train_epochs: 5 },
+              parent_job_id: "sdg-1",
+              retry_of: "train-old",
+              retry_overrides: { num_train_epochs: 5 },
+            }),
+          },
+        ],
+      },
+    ])
+    vi.mocked(createJob).mockResolvedValueOnce({ id: "train-new", type: "training", status: "queued" } as never)
+
+    const { result } = renderHook(() => useChat())
+    await act(async () => { await result.current.sendMessage("Retry it with 5 epochs") })
+
+    const card = result.current.messages[1]!.proposedAction!
+    expect(card.action).toBe("Retry TRAINING Job")
+    expect(card.endpoint).toBe("/api/v1/jobs/train-old/retry")
+    expect(card.config).toEqual({ model_name_or_path: "Qwen/Qwen3.5-0.8B", num_train_epochs: 5 })
+
+    await act(async () => { await result.current.confirmAction() })
+
+    expect(createJob).toHaveBeenCalledWith("/api/v1/jobs/train-old/retry", { num_train_epochs: 5 })
+    const convId = useChatStore.getState().currentConversationId!
+    expect(useChatStore.getState().runningJob[convId]).toBe("train-new")
+    const confirmed = useChatStore.getState().getConversationMessages(convId)[1]!
+    expect(confirmed.proposedAction).toBeNull()
+    expect(confirmed.toolResults!.at(-1)).toMatchObject({ name: "create_training_job" })
+    expect(JSON.parse(confirmed.toolResults!.at(-1)!.result).id).toBe("train-new")
+  })
+})
+
 describe("useChat — job-finished notify keeps the confirmation card", () => {
   it("builds proposedAction when a failed job self-heals and re-validates in the notify turn", async () => {
     const { fetchSessionMessages } = await import("@/lib/api-client")

@@ -80,6 +80,9 @@ def create_mcp_server(app: FastAPI) -> FastApiMCP:
             "create_training_job",
             "create_eval_job",
             "submit_recipe_job",
+            # Morty retries through validate_retry_job's card, like any new job: the user's
+            # Confirm creates it, so Studio tracks it and tells Morty when it finishes.
+            "retry_job",
             "resolve_prompts",
             "list_prompts",
             "get_prompt",

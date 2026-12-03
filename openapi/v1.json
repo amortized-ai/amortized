@@ -137,8 +137,8 @@
         "tags": [
           "jobs"
         ],
-        "summary": "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) by cloning its original request config. With no overrides it re-runs the job UNCHANGED (for eval the new scores land in the same Evaluation tab comparison group); pass `overrides` to change specific knobs (e.g. num_train_epochs, num_records). The caller confirms before this creates the job \u2014 it is not a silent dispatch.",
-        "description": "Clone a failed/cancelled job's original config into a new job of the same type.\n\nGeneralized from the former eval-only path: the shared mirror.clone drops each\ntype's runtime/lineage fields from the pre-dispatch snapshot and applies any\ncaller `overrides` (the rerun-with-a-tweak case). The frontend gates this behind\na confirmation step, so re-running an expensive training/SDG job is never a\nsingle misclick. Goes through job admission, so the retried job's LLM endpoints are\nchecked exactly like a fresh create.",
+        "summary": "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) by cloning its original request config, with `overrides` applied. Called by the frontend when the user confirms the card validate_retry_job rendered.",
+        "description": "Clone a failed/cancelled job's original config into a new job of the same type.\n\nGeneralized from the former eval-only path: the shared mirror.clone drops each\ntype's runtime/lineage fields from the pre-dispatch snapshot and applies any\ncaller `overrides` (the rerun-with-a-tweak case). Morty can't call this: it calls\nvalidate_retry_job, and the user's Confirm on that card calls this. Goes through job\nadmission, so the retried job's LLM endpoints are checked exactly like a fresh create.",
         "operationId": "retry_job",
         "parameters": [
           {
@@ -176,6 +176,67 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The job was not created: a request validation error, a rejected configuration, or model_check_failed (an endpoint the job would call rejected a test request or is not an allowed destination).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/jobs/{job_id}/retry/validate": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Retry/rerun a FAILED or cancelled job (SDG, training, or eval) UNCHANGED: clones its original request config and presents it for user confirmation (for eval the new scores land in the same Evaluation tab comparison group). The UI renders a confirmation card; the user clicks confirm to submit the retry. To change settings, validate a new config with the job type's validate tool instead. Do NOT call signal_subagent_completion in this turn \u2014 wait for the user.",
+        "description": "Validate a retry without creating it: the checks retry_job runs before its insert, and\nthe facts the confirmation card shows.",
+        "operationId": "validate_retry_job",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": true
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Overrides"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidatedJobConfig"
                 }
               }
             }
@@ -7741,6 +7802,16 @@
             },
             "type": "array",
             "title": "Model Checks"
+          },
+          "retry_of": {
+            "type": "string",
+            "title": "Retry Of",
+            "default": ""
+          },
+          "retry_overrides": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Retry Overrides"
           }
         },
         "type": "object",

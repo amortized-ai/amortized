@@ -137,13 +137,17 @@ The module unifies the *plumbing*. The *decisions* stay at the call sites:
 - **Every rerun routes through a confirmation step — for all types, identical or with
   overrides.** Rerun is allowed for every type including training (confirmed); but because
   any rerun can burn real GPU, none of them dispatches on a single click.
-  - **As built:** the jobs-detail-panel Retry button (the only retry surface today) now
-    opens a **confirmation dialog** before calling `retry_job` — replacing the former
-    one-click eval retry. The dialog's copy adapts per type (eval → "same comparison group";
-    training → "consumes GPU for the full run"; SDG → "regenerates the dataset").
+  - **As built:** the jobs-detail-panel Retry button now opens a **confirmation dialog**
+    before calling `retry_job` — replacing the former one-click eval retry. The dialog's copy
+    adapts per type (eval → "same comparison group"; training → "consumes GPU for the full
+    run"; SDG → "regenerates the dataset").
+  - In chat, Morty can't call `retry_job` (it is left out of the MCP tools). It calls
+    `validate_retry_job`, which clones the job the same way and renders the confirmation
+    card; the user's Confirm sends the card's `retry_overrides` to `retry_job`. Studio then
+    tracks the job like any confirmed one (monitor card, job-complete event to Morty).
   - The `retry_job` endpoint itself is generalized (all types, optional `overrides`) and
-    still does the create; the confirmation gate lives at the call site (the dialog), per
-    *policy ≠ mechanics*. A future chat-driven rerun would instead seed a `validate_*` card.
+    still does the create; the confirmation gate lives at the call site (the dialog or the
+    card), per *policy ≠ mechanics*.
   - An override-editing UI (case 2 in the panel) is a follow-up; the endpoint already
     accepts `overrides`.
 - **`retry_of` lineage** continues to be set by the create path, not the module.
