@@ -36,6 +36,7 @@ function ChatContent({ sendBlockedReason }: { sendBlockedReason?: string }) {
   const navigate = useNavigate()
   const {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,
@@ -81,6 +82,7 @@ function ChatContent({ sendBlockedReason }: { sendBlockedReason?: string }) {
       <PlanProgress plan={phasePlan} />
       <MessageList
         messages={messages}
+        transcriptRevision={transcriptRevision}
         thinkingStep={thinkingStep}
         isStreaming={isStreaming}
         onOptionSelect={handleOptionSelect}
