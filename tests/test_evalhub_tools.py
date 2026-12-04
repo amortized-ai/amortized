@@ -149,6 +149,119 @@ async def test_providers_are_a_retryable_503_when_hub_cannot_be_read(hub, caplog
     assert caplog.records[-1].exc_info is not None
 
 
+# --------------------------------------------------------------------------- #
+# A benchmark provider Hub doesn't have: reported, never a 503 for everything else
+# --------------------------------------------------------------------------- #
+
+LM = "amortized-lm-eval"
+
+
+def _missing(path: str) -> httpx.HTTPStatusError:
+    request = httpx.Request("GET", f"http://hub/api/v1{path}")
+    return httpx.HTTPStatusError("404", request=request, response=httpx.Response(404))
+
+
+@pytest.fixture
+def lm_eval_missing(hub, monkeypatch):
+    """A Hub set up before the lm-eval provider: the task and LightEval providers only."""
+    monkeypatch.setattr(config_mod.settings, "evalhub_providers", [LE, LM])
+    task = MagicMock(title="Amortized task evaluation")
+    task.model_dump.return_value = {"id": "amortized"}
+    lighteval = SimpleNamespace(title="Lighteval", benchmarks=hub.provider["benchmarks"])
+    read = hub._request_get
+
+    async def get_provider(name: str) -> object:
+        if name == "amortized":
+            return task
+        if name == LE:
+            return lighteval
+        raise _missing(f"/evaluations/providers/{name}")
+
+    async def request_get(path: str, **kwargs: object) -> MagicMock:
+        if path == f"/evaluations/providers/{LM}":
+            raise _missing(path)
+        return await read(path, **kwargs)
+
+    hub.providers = SimpleNamespace(get=get_provider)
+    monkeypatch.setattr(hub, "_request_get", request_get)
+    return hub
+
+
+async def test_a_missing_benchmark_provider_is_listed_unavailable_not_a_503(lm_eval_missing):
+    result = await evals.list_evaluation_providers()
+    assert result["providers"] == [{"id": "amortized"}]
+    assert result["benchmark_providers"] == [
+        {
+            "id": LE,
+            "available": True,
+            "name": "Lighteval",
+            "benchmarks": len(lm_eval_missing.provider["benchmarks"]),
+        },
+        {"id": LM, "available": False, "reason": "not registered on this deployment's Eval Hub"},
+    ]
+
+
+async def test_an_unreadable_benchmark_provider_is_listed_unavailable_and_logged(
+    lm_eval_missing, caplog
+):
+    async def get_provider(name: str) -> object:
+        if name == LM:
+            raise httpx.ReadTimeout("slow")
+        return await get(name)
+
+    get = lm_eval_missing.providers.get
+    lm_eval_missing.providers = SimpleNamespace(get=get_provider)
+    with caplog.at_level(logging.WARNING):
+        result = await evals.list_evaluation_providers()
+    assert result["benchmark_providers"][1] == {
+        "id": LM,
+        "available": False,
+        "reason": "Eval Hub could not be read for it; retry later",
+    }
+    assert caplog.records[-1].exc_info is not None
+
+
+async def test_catalog_skips_a_missing_provider_only_when_asked(lm_eval_missing):
+    unavailable: dict[str, str] = {}
+    entries = await catalog.load(lm_eval_missing, unavailable=unavailable)
+    assert {e.provider.id for e in entries} == {LE}
+    assert unavailable == {LM: "not registered on this deployment's Eval Hub"}
+    with pytest.raises(httpx.HTTPStatusError):  # the conformance run still stops on it
+        await catalog.load(lm_eval_missing)
+    lm_eval_missing.down = True
+    with pytest.raises(httpx.ConnectError):  # an unreachable Hub is never "missing"
+        await catalog.load(lm_eval_missing, unavailable={})
+
+
+async def test_benchmark_tools_name_a_missing_provider(lm_eval_missing):
+    model = evals.BenchmarkModel(training_job_id="job-1")
+    found = await evals.find_benchmarks(evals.FindBenchmarksRequest(model=model, name="gsm8k"))
+    assert found["unavailable_providers"] == [
+        {"id": LM, "reason": "not registered on this deployment's Eval Hub"}
+    ]
+    assert found["benchmarks"]  # LightEval's copy is still offered
+    with pytest.raises(HTTPException) as got:
+        await evals.get_benchmark(
+            evals.GetBenchmarkRequest(provider_id=LM, id="gsm8k", model=model)
+        )
+    assert got.value.status_code == 404
+    assert got.value.detail == (
+        "Benchmark provider 'amortized-lm-eval' is not registered on this deployment's"
+        " Eval Hub; use find_benchmarks"
+    )
+    config = {
+        "training_job_id": "job-1",
+        "evaluation": {"kind": "benchmark", "provider_id": LM, "benchmark_id": "gsm8k"},
+    }
+    assert await client.benchmark_recipe(config) == (
+        None,
+        [
+            "benchmark provider 'amortized-lm-eval' is not registered on this deployment's"
+            " Eval Hub; choose a benchmark with find_benchmarks"
+        ],
+    )
+
+
 async def test_providers_report_hub_disabled_without_reading_it(monkeypatch):
     monkeypatch.setattr(config_mod, "settings", config_mod.Settings(evalhub_url=""))
     assert (await evals.list_evaluation_providers())["enabled"] is False

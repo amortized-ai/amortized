@@ -36,7 +36,7 @@ CLASSIFICATION_METRICS = ("accuracy", "macro_f1")
 @router.get("/providers", operation_id="list_evaluation_providers")
 async def list_evaluation_providers() -> dict[str, Any]:
     """Read enabled task scoring and benchmark providers before assembling an eval."""
-    from amortized.integrations.evalhub import accepts_new_jobs
+    from amortized.integrations.evalhub import accepts_new_jobs, catalog
     from amortized.integrations.evalhub.client import client
 
     settings = config_mod.settings
@@ -45,11 +45,27 @@ async def list_evaluation_providers() -> dict[str, Any]:
     try:
         async with client() as sdk:
             task = await sdk.providers.get(settings.evalhub_task_provider)
-            benchmark_providers = []
+            # Task evaluations need only the task provider, so a benchmark provider Hub
+            # can't serve is reported, not raised.
+            benchmark_providers: list[dict[str, Any]] = []
             for name in settings.evalhub_providers:
-                provider = await sdk.providers.get(name)
+                try:
+                    provider = await sdk.providers.get(name)
+                except Exception as exc:
+                    if catalog.not_registered(exc):
+                        reason = catalog.UNREGISTERED
+                    else:
+                        logger.warning("Could not read Eval Hub provider %s", name, exc_info=True)
+                        reason = "Eval Hub could not be read for it; retry later"
+                    benchmark_providers.append({"id": name, "available": False, "reason": reason})
+                    continue
                 benchmark_providers.append(
-                    {"id": name, "name": provider.title, "benchmarks": len(provider.benchmarks)}
+                    {
+                        "id": name,
+                        "available": True,
+                        "name": provider.title,
+                        "benchmarks": len(provider.benchmarks),
+                    }
                 )
     except Exception as exc:
         logger.warning("Could not read the Eval Hub providers", exc_info=True)
@@ -110,7 +126,9 @@ def _capability(model: BenchmarkModel) -> Any:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-async def _read_catalog(provider_ids: list[str] | None) -> list[Any]:
+async def _read_catalog(
+    provider_ids: list[str] | None, unavailable: dict[str, str] | None = None
+) -> list[Any]:
     from amortized.integrations.evalhub import accepts_new_jobs, catalog
     from amortized.integrations.evalhub.client import client
 
@@ -120,7 +138,7 @@ async def _read_catalog(provider_ids: list[str] | None) -> list[Any]:
         )
     try:
         async with client() as sdk:
-            entries = await catalog.load(sdk, provider_ids)
+            entries = await catalog.load(sdk, provider_ids, unavailable=unavailable)
     except HTTPException:
         raise
     except Exception as exc:
@@ -144,9 +162,10 @@ async def find_benchmarks(request: FindBenchmarksRequest) -> dict[str, Any]:
     from amortized.integrations.evalhub import catalog
 
     capability = _capability(request.model)
-    entries = await _read_catalog(None)
+    unavailable: dict[str, str] = {}
+    entries = await _read_catalog(None, unavailable)
     try:
-        return catalog.find(
+        result = catalog.find(
             entries,
             capability,
             name=request.name.strip(),
@@ -155,6 +174,11 @@ async def find_benchmarks(request: FindBenchmarksRequest) -> dict[str, Any]:
         )
     except catalog.ChoiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if unavailable:
+        result["unavailable_providers"] = [
+            {"id": provider_id, "reason": reason} for provider_id, reason in unavailable.items()
+        ]
+    return result
 
 
 @router.post(
@@ -175,7 +199,16 @@ async def get_benchmark(request: GetBenchmarkRequest) -> dict[str, Any]:
             detail=f"No enabled benchmark provider {request.provider_id!r}; use find_benchmarks",
         )
     # Every enabled provider, so the answer can name the benchmark's copies elsewhere.
-    entries = await _read_catalog(None)
+    unavailable: dict[str, str] = {}
+    entries = await _read_catalog(None, unavailable)
+    if request.provider_id in unavailable:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                f"Benchmark provider {request.provider_id!r} is"
+                f" {unavailable[request.provider_id]}; use find_benchmarks"
+            ),
+        )
     entry = next(
         (e for e in entries if e.provider.id == request.provider_id and e.id == request.id), None
     )

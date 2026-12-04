@@ -40,8 +40,9 @@ spec:
     secret: {{ required "evalhub.operator.databaseSecret with db-url is required" .Values.evalhub.operator.databaseSecret }}
   providers:
     - {{ $provider }}
-    - amortized-lm-eval
-    - amortized-lighteval
+    {{- range .Values.evalhub.providers }}
+    - {{ . }}
+    {{- end }}
   # collections is left to the CRD default. The operator adds its finalizer with a full
   # update that drops an empty list, which brings the default back and takes the field from
   # Helm, so `helm upgrade` would conflict on it. RHOAI ships the default collections;
@@ -106,7 +107,9 @@ id and runtime are replaced, so each registered adapter is its pinned image. */}
             "image" .Values.evalhub.operator.lightEvalImage
             "entrypoint" (list "/bin/sh" "-c" "exec python -c \"$AMORTIZED_ADAPTER_LAUNCHER\" main.py")
             "env" (list $launcher)) }}
+{{- /* Only the benchmark providers the server browses (evalhub.providers). */}}
 {{- range $adapters }}
+{{- if has .id $.Values.evalhub.providers }}
 {{- if not (regexMatch "@sha256:[a-f0-9]{64}$" .image) }}
 {{- fail (printf "evalhub.operator.%s must use an immutable digest" .value) }}
 {{- end }}
@@ -141,5 +144,6 @@ metadata:
 data:
   {{ .id }}.yaml: |
     {{- toYaml $spec | nindent 4 }}
+{{- end }}
 {{- end }}
 {{- end }}

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, ValidationError
 
 import amortized.config as config_mod
@@ -207,20 +208,40 @@ def load_compat(provider_id: str) -> tuple[dict[str, Any] | None, str]:
     return data, ""
 
 
+UNREGISTERED = "not registered on this deployment's Eval Hub"
+
+
+def not_registered(exc: BaseException) -> bool:
+    """Hub answered that it has no such provider, as opposed to failing to answer."""
+    return isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 404
+
+
 async def load(
     sdk: Any,
     provider_ids: list[str] | None = None,
     described: dict[str, dict[str, Any]] | None = None,
+    *,
+    unavailable: dict[str, str] | None = None,
 ) -> list[Entry]:
     """Read the enabled providers. The SDK's Benchmark model drops domains and
     modalities, so read the documented REST response directly.
 
     `described` replaces a provider's contract with the helpers' file, for the
     conformance run that the contract is built from.
+
+    With `unavailable`, a provider Hub doesn't have is recorded there (id -> reason)
+    and skipped instead of raised: a Hub set up before a provider was added still
+    serves the others.
     """
     entries = []
     for provider_id in provider_ids or config_mod.settings.evalhub_providers:
-        data = (await sdk._request_get(f"/evaluations/providers/{provider_id}")).json()
+        try:
+            data = (await sdk._request_get(f"/evaluations/providers/{provider_id}")).json()
+        except httpx.HTTPStatusError as exc:
+            if unavailable is None or not not_registered(exc):
+                raise
+            unavailable[provider_id] = UNREGISTERED
+            continue
         image = runtime_image(data)
         compat: dict[str, Any] | None
         if described is not None and provider_id in described:

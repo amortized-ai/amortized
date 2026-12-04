@@ -136,7 +136,8 @@ evalhub:
   # same questions (same Hugging Face dataset, subset and split) and score them the same
   # way, the first that can run them is the default. Catalogs are Eval Hub's own
   # (files/evalhub/<provider>.yaml); each benchmark's needs and score come from the
-  # contract in files/evalhub/compat/ (make evalhub-contract).
+  # contract in files/evalhub/compat/ (make evalhub-contract). operator.createProviders and
+  # operator.createInstance register only these.
   providers: [amortized-lm-eval, amortized-lighteval]
   taskProvider: amortized
   experiment: amortized/evaluation

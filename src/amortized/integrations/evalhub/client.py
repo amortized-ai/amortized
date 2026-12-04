@@ -183,12 +183,19 @@ async def benchmark_recipe(config: dict[str, Any]) -> tuple[dict[str, Any] | Non
         capability = catalog.Capability.from_model({**config, "declared_capabilities": declared})
     except ValueError as exc:
         return None, [str(exc)]
+    unavailable: dict[str, str] = {}
     try:
         async with client() as sdk:
-            entries = await catalog.load(sdk, [definition["provider_id"]])
+            entries = await catalog.load(sdk, [definition["provider_id"]], unavailable=unavailable)
     except Exception:
         logger.warning("Could not read the Eval Hub catalog", exc_info=True)
         return None, [
             "Cannot verify the selected benchmark against the Eval Hub catalog; retry validation"
+        ]
+    if unavailable:
+        provider_id = definition["provider_id"]
+        return None, [
+            f"benchmark provider {provider_id!r} is {unavailable[provider_id]};"
+            " choose a benchmark with find_benchmarks"
         ]
     return catalog.resolve_recipe(entries, capability, definition, config)

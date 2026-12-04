@@ -1868,3 +1868,149 @@ def test_adapter_launcher_scores_by_the_job_specs_primary_metric(tmp_path, metri
     assert out["info"]["alt_prompting"] == score  # few-shot runs carry it as alt_prompting
     assert out["file"] == str(tmp_path / "main.py")  # main.py's output/ stays beside it
     assert out["argv"] == [str(tmp_path / "main.py")]
+
+
+# The pinned LightEval adapter, reduced to how it runs LightEval: a child process
+# (`python lighteval_logprob_patch.py endpoint litellm ...`) whose failure it raises, and
+# which reports a score when the child exits 0.
+LIGHTEVAL_MAIN = """
+import json
+import os
+import subprocess
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+from evalhub.adapter import FrameworkAdapter, JobResults
+
+
+class LightEvalAdapter(FrameworkAdapter):
+    def run_benchmark_job(self, config, callbacks):
+        patch = str(Path(__file__).parent / "lighteval_logprob_patch.py")
+        provider = os.environ["FAKE_PROVIDER"]
+        cmd = ["python", patch, *(["endpoint", "litellm"] if provider == "endpoint" else ["vllm"]),
+               "model_name=openai/m", "gsm8k|0"]
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+            if result.returncode != 0:
+                raise RuntimeError(f"LightEval CLI failed with exit code {result.returncode}")
+            return JobResults(id="j", benchmark_id="gsm8k", benchmark_index=0, model_name="m",
+                              results=[], overall_score=None, num_examples_evaluated=1,
+                              duration_seconds=1.0, completed_at=datetime.now(UTC),
+                              additional_info={"child": result.stdout})
+        except subprocess.TimeoutExpired as e:
+            raise RuntimeError("timed out") from e
+        except Exception as e:
+            raise RuntimeError(
+                f"Unexpected error during LightEval evaluation: {type(e).__name__}: {e}"
+            ) from e
+
+
+def main():
+    try:
+        out = LightEvalAdapter.__new__(LightEvalAdapter).run_benchmark_job(None, None)
+    except RuntimeError as e:
+        print(json.dumps({"error": str(e)}))
+        return 1
+    print(json.dumps(out.additional_info))
+    return 0
+"""
+# LightEval 0.13.0's generation request: both limits, every error swallowed, exit 0.
+LIGHTEVAL_PATCH = """
+import litellm
+
+for limits in ({"max_tokens": 16, "max_completion_tokens": 16}, {"max_tokens": 8}):
+    for attempt in range(2):
+        try:
+            litellm.completion(model="openai/m", messages=[], **limits)
+        except Exception:
+            pass
+print("lighteval finished")
+raise SystemExit(0)
+"""
+FAKE_LITELLM = """
+import json
+import os
+
+calls = 0
+
+
+class BadRequestError(Exception):
+    pass
+
+
+def completion(**kwargs):
+    global calls
+    calls += 1
+    with open(os.environ["FAKE_LITELLM_LOG"], "a") as log:
+        log.write(json.dumps(sorted(k for k in kwargs if "tokens" in k)) + "\\n")
+    if os.environ["FAKE_LITELLM_FAIL"] == "all" or (
+        os.environ["FAKE_LITELLM_FAIL"] == "first" and calls == 1
+    ):
+        raise BadRequestError("Setting 'max_tokens' and 'max_completion_tokens' at the same time")
+    return {"choices": []}
+"""
+
+
+@pytest.mark.parametrize(
+    "provider,fail,limits,error",
+    [
+        # max_tokens goes only when max_completion_tokens is set.
+        ("endpoint", "none", [["max_completion_tokens"]] * 2 + [["max_tokens"]] * 2, None),
+        ("endpoint", "first", [["max_completion_tokens"]] * 2 + [["max_tokens"]] * 2, None),
+        (
+            "endpoint",
+            "all",
+            [["max_completion_tokens"]] * 2 + [["max_tokens"]] * 2,
+            "Unexpected error during LightEval evaluation: RuntimeError: all 4 LightEval "
+            "generation requests failed, so the benchmark has no score. First error: "
+            "BadRequestError: Setting 'max_tokens' and 'max_completion_tokens' at the same time",
+        ),
+        # Any other command runs as the adapter wrote it.
+        (
+            "vllm",
+            "none",
+            [["max_completion_tokens", "max_tokens"]] * 2 + [["max_tokens"]] * 2,
+            None,
+        ),
+    ],
+)
+def test_adapter_launcher_fixes_lighteval_requests_and_fails_when_none_succeed(
+    tmp_path, provider, fail, limits, error
+):
+    import sys
+    from pathlib import Path
+
+    launcher = Path(__file__).parents[1] / "deploy/helm/amortized/files/evalhub/adapter_launcher.py"
+    app, fake = tmp_path / "app", tmp_path / "site"
+    (fake / "litellm").mkdir(parents=True)
+    (fake / "litellm" / "__init__.py").write_text(FAKE_LITELLM)
+    app.mkdir()
+    (app / "main.py").write_text(LIGHTEVAL_MAIN)
+    (app / "lighteval_logprob_patch.py").write_text(LIGHTEVAL_PATCH)
+    (tmp_path / "job.json").write_text(json.dumps({"id": "j"}))
+    done = subprocess.run(
+        [sys.executable, "-c", launcher.read_text(), str(app / "main.py")],
+        env={
+            **os.environ,
+            "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+            "PYTHONPATH": str(fake),
+            "EVALHUB_JOB_SPEC_PATH": str(tmp_path / "job.json"),
+            "FAKE_PROVIDER": provider,
+            "FAKE_LITELLM_FAIL": fail,
+            "FAKE_LITELLM_LOG": str(tmp_path / "calls.jsonl"),
+        },
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+    )
+    sent = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()]
+    assert sent == limits
+    out = json.loads(done.stdout.splitlines()[-1])
+    if error is None:
+        assert done.returncode == 0, done.stderr
+        assert out == {"child": "lighteval finished\n"}
+    else:
+        assert done.returncode == 1
+        assert out == {"error": error}
+        assert "lighteval finished" in done.stdout  # the child's output stays in the log
