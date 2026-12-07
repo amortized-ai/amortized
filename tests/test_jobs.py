@@ -797,3 +797,115 @@ class TestGRPORowCount:
         resp = await client.post(VALIDATE_TRAINING, json={**GRPO_BODY, **overrides})
         assert resp.status_code == 200, resp.text
         assert resp.json()["warnings"] == warnings
+
+    @pytest.mark.asyncio
+    async def test_validate_skips_dataset_warnings_with_data_path(
+        self, client: httpx.AsyncClient, serve_rows: Callable[[int], None]
+    ) -> None:
+        # The worker trains on data_path, not data_run_id, so data_run_id's 103 rows (39
+        # skipped at 64) say nothing about the training data.
+        serve_rows(103)
+        body = {**GRPO_BODY, "prompt_batch_size": 64, "n_train": 500, "data_path": "/d.jsonl"}
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == []
+
+
+TOOL_CALL_ROW = {
+    "question": "Book a table for two",
+    "tools": [{"type": "function", "function": {"name": "book_table", "parameters": {}}}],
+    "target_tool_name": "book_table",
+    "target_arguments": {"party_size": 2},
+}
+TOOL_CALL_BODY = {
+    "algorithm": "lora_grpo",
+    "model_name_or_path": "Qwen/Qwen3-0.6B",
+    "reward_type": "tool_call",
+}
+SDG_RUN = "s" * 32
+UPLOAD_RUN = "u" * 32
+SPLIT_RUN = "p" * 32
+
+
+@pytest.fixture
+def mlflow_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MLflow runs for the tool_call source check: an SDG output, an upload, and a split of the
+    SDG output. Every run holds 100 single-turn tool-call rows."""
+    from amortized.api import datasets as datasets_api
+
+    tags = {
+        SDG_RUN: {"job_type": "sdg"},
+        UPLOAD_RUN: {"job_type": "upload", "source": "upload"},
+        SPLIT_RUN: {"job_type": "upload", "source": "split", "source_run_id": SDG_RUN},
+    }
+    jsonl = "\n".join(json.dumps(TOOL_CALL_ROW) for _ in range(100))
+
+    class _Client:
+        async def get_run(self, run_id: str) -> dict[str, object]:
+            run_tags = [{"key": k, "value": v} for k, v in tags.get(run_id, {}).items()]
+            return {"info": {"run_id": run_id}, "data": {"tags": run_tags}}
+
+        async def get_artifact(self, _run: object, _path: str) -> bytes:
+            return jsonl.encode()
+
+    async def _find(_client: object, _run: object) -> list[str]:
+        return ["data.jsonl"]
+
+    monkeypatch.setattr(datasets_api, "_mlflow_client", lambda: _Client())
+    monkeypatch.setattr(datasets_api, "_find_dataset_artifacts", _find)
+
+
+async def _succeeded_sdg(client: httpx.AsyncClient, mlflow_run_id: str) -> str:
+    import amortized.db.connection as _db_conn
+    from amortized.db.repository import Repository
+
+    sdg_id = str((await _create_sdg(client)).json()["id"])
+    async with _db_conn._pool.acquire() as conn:
+        await Repository(conn).update_job(sdg_id, status="succeeded", mlflow_run_id=mlflow_run_id)
+    return sdg_id
+
+
+@pytest.mark.usefixtures("mlflow_runs")
+class TestGRPOToolCallSource:
+    """No SDG skill generates tool-call data yet, so tool_call training data must be uploaded."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [VALIDATE_TRAINING, CREATE_TRAINING])
+    @pytest.mark.parametrize("source", ["parent_job_id", "data_run_id", "split"])
+    async def test_rejects_sdg_generated_data(
+        self, client: httpx.AsyncClient, path: str, source: str
+    ) -> None:
+        sdg_id = await _succeeded_sdg(client, SDG_RUN)
+        data = {
+            "parent_job_id": {"parent_job_id": sdg_id},
+            "data_run_id": {"data_run_id": SDG_RUN},
+            "split": {"data_run_id": SPLIT_RUN},
+        }[source]
+        resp = await client.post(path, json={**TOOL_CALL_BODY, **data})
+        assert resp.status_code == 422, resp.text
+        assert "SDG cannot generate tool-call data yet" in resp.json()["message"]
+        jobs = (await client.get("/api/v1/jobs")).json()
+        assert [j["type"] for j in jobs] == ["sdg"]
+
+    @pytest.mark.asyncio
+    async def test_data_path_is_not_checked(self, client: httpx.AsyncClient) -> None:
+        # The worker trains on data_path and ignores data_run_id, so an SDG data_run_id
+        # alongside it is not what the job trains on.
+        body = {**TOOL_CALL_BODY, "data_run_id": SDG_RUN, "data_path": "/tool_calls.jsonl"}
+        await _succeeded_sdg(client, SDG_RUN)
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert "SDG cannot generate tool-call data yet" not in resp.text
+
+    @pytest.mark.asyncio
+    async def test_accepts_uploaded_data(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            VALIDATE_TRAINING, json={**TOOL_CALL_BODY, "data_run_id": UPLOAD_RUN}
+        )
+        assert resp.status_code == 200, resp.text
+
+    @pytest.mark.asyncio
+    async def test_math_reward_may_use_sdg_data(self, client: httpx.AsyncClient) -> None:
+        sdg_id = await _succeeded_sdg(client, SDG_RUN)
+        body = {**TOOL_CALL_BODY, "reward_type": "math", "parent_job_id": sdg_id}
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert "SDG cannot generate tool-call data yet" not in resp.text

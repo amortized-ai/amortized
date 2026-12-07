@@ -68,7 +68,11 @@ class _ConfigJsonMixin(BaseModel):
                     )
                 # Runs last among the before-validators, so a subclass's own key handling
                 # never sees config_json's contents; this hook gives it them.
-                return cls._normalize_config_keys(parsed)
+                normalized = cls._normalize_config_keys(parsed)
+                # Normalizing can turn a nested `config-json` into config_json; drop it like the
+                # literal one above, or a resubmitted validate result would expand it instead.
+                normalized.pop("config_json", None)
+                return normalized
         return data
 
     @classmethod

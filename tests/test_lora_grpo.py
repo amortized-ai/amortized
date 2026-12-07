@@ -535,6 +535,18 @@ class TestGRPOApiChecks:
             else:
                 TrainingJobRequest.model_validate(payload)
 
+    def test_nested_hyphenated_config_json_is_dropped(self) -> None:
+        # Normalizing `config-json` to config_json must not leave a nested config behind: a
+        # resubmitted validate result would expand it and drop the values the card showed.
+        inner = {"algorithm": "lora_grpo", "model_name_or_path": "m", "prompt_batch_size": 100}
+        outer = {**inner, "prompt_batch_size": 64, "config-json": json.dumps(inner)}
+        card = TrainingJobRequest(config_json=json.dumps(outer)).model_dump(
+            exclude_none=True, exclude_unset=True
+        )
+        assert "config_json" not in card and card["prompt_batch_size"] == 64
+        resubmitted = TrainingJobRequest.model_validate(card).model_dump(exclude_none=True)
+        assert resubmitted["prompt_batch_size"] == 64
+
     @pytest.mark.parametrize("via_config_json", [False, True])
     def test_request_rejects_key_spelled_both_ways(self, via_config_json: bool) -> None:
         payload = {"algorithm": "lora_grpo", "model_name_or_path": "m", "n-train": 50}
@@ -755,7 +767,7 @@ class TestGRPOLanguageModelOnly:
         def causal(name: str) -> type:
             return type(name, (), {})
 
-        # Mirrors transformers 5.x (the training image's 5.10.4): the top-level Qwen3.5 configs
+        # Mirrors transformers 5.x (the training image's 5.17.0): the top-level Qwen3.5 configs
         # are in BOTH mappings, the causal-LM one resolving to the text-only ForCausalLM.
         # Gemma3 stays causal-only here to exercise the dual-registration branch.
         mapping = {

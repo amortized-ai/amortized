@@ -1,19 +1,19 @@
 ---
-name: training-grpo
+name: training-verifiable-tasks-grpo
 description: >-
   Train a small model with GRPO (reinforcement learning with a verifiable reward) via
   training-hub's verl backend. Recommended for tool calling: the model learns to pick the
   right tool and arguments, scored against a target call. Also covers short checkable
   answers (math, short-answer QA) with the math reward, and requests for GRPO / RL.
-  LoRA (lora_grpo, default) or full-weight (grpo). Trains tool-call traces from an SDG
-  job (parent_job_id) or an uploaded dataset / split (data_run_id). Covers model
+  LoRA (lora_grpo, default) or full-weight (grpo). Tool-call data must be an uploaded
+  dataset / split (data_run_id): SDG cannot generate tool-call data yet. Covers model
   selection, GPUs, reward choice, and the GRPO hyperparameters. Bundles the
   supported-model list and a config template.
 metadata:
   stage: training
 ---
 
-# Tool-Calling GRPO Training Guide
+# GRPO Training Guide (Verifiable Tasks)
 
 GRPO (Group Relative Policy Optimization) is the recommended training method for tool
 calling. Instead of imitating a target response, the model samples several answers per
@@ -40,7 +40,8 @@ You will gather requirements and call `validate_training_job` with the appropria
 parameters. The tool validates all fields and rejects invalid combinations (e.g. a
 dataset without the columns the reward needs, `prompt_batch_size × group_size` not
 divisible by `4 × nproc_per_node`, `prompt_batch_size` (default 100) larger than the
-training rows, or LoRA fields with full-weight `grpo`).
+training rows, or LoRA fields with full-weight `grpo`). The row check counts raw rows: prompts
+later dropped for exceeding `max_prompt_length` aren't subtracted, so leave headroom.
 
 **VRAM estimates.** The workflow's estimate tools model GRPO: set `method` to `lora_grpo`
 or `grpo` and pass the config's `max_prompt_length`, `max_tokens`,
@@ -49,8 +50,8 @@ from the Compute budget question (80 for an H100). Unset fields use the job defa
 vLLM rollout engine and the trainer share each GPU, and vLLM reserves
 `gpu_memory_utilization` of it, so the per-GPU need drops only a little with more GPUs for
 `lora_grpo`; full `grpo` shards its larger trainer state and drops more. Show the VRAM card
-for the model options (step 1) and for the final config (Phase 3). Skip the workflow's
-Training Method Selection VRAM step: the method is decided in step 5.
+for the model options (step 1), the method options (step 2), and the final config
+(Phase 3).
 
 Every parameter is adjustable:
 - Model selection based on available compute
@@ -91,29 +92,34 @@ Ask the user, one question per message:
 
    The model choice affects all downstream parameters — gather them after.
 
-2. **GPUs** — Set `nproc_per_node` to the smallest GPU count whose per-GPU estimate fits
-   the GPU's memory. Stay within the compute budget gathered in
+2. **Method** — follow the workflow's Training Method Selection: estimate `lora_grpo` and
+   `grpo` in one batch call, show the VRAM card, then present both and wait for the
+   choice. Recommend `lora_grpo` (LoRA adapter, default); `grpo` trains all weights and
+   needs much more GPU memory.
+
+3. **GPUs** — Set `nproc_per_node` to the smallest GPU count whose per-GPU estimate for
+   the chosen method fits the GPU's memory. Stay within the compute budget gathered in
    the workflow (H100 80 GB by default) and briefly explain the choice. Keep
    `prompt_batch_size × group_size` divisible by `4 × nproc_per_node` when you change it,
    and `prompt_batch_size` no larger than the training rows (see Training Parameters).
 
-3. **Training data** — `parent_job_id` (SDG job) or `data_run_id` (uploaded dataset /
-   split), as in the workflow's Job Chaining. Ask for it if not already in the
-   conversation. Check the rows match the Data Format for the reward (below) and confirm
-   the record count like any other training job. For `tool_call`, every row must be
-   **single-turn** (`question`, `tools`, `target_tool_name`, `target_arguments`). If the
-   dataset holds multi-turn `messages` traces instead, stop: say multi-turn tool calling
-   isn't supported yet and hand back for a single-turn dataset — don't submit it.
+4. **Training data** — as in the workflow's Job Chaining. Ask for it if not already in
+   the conversation. Check the rows match the Data Format for the reward (below) and
+   confirm the record count like any other training job.
+   - **`tool_call`: uploaded data only** (`data_run_id`, or a split of it). Generating a
+     tool-calling dataset with an SDG job is not supported yet — no SDG skill produces it,
+     and validation rejects SDG-generated data for `tool_call`. Don't hand back to SDG: ask
+     the user to upload a **single-turn** dataset (`question`, `tools`, `target_tool_name`,
+     `target_arguments` as a JSON object). If the dataset holds multi-turn `messages` traces
+     instead, say multi-turn tool calling isn't supported yet and ask for a single-turn
+     upload — don't submit it.
+   - **`math`:** `parent_job_id` (SDG job) or `data_run_id` (uploaded dataset / split).
 
-4. **Reward** — `tool_call` for tool-calling data (the default for this skill), `math`
+5. **Reward** — `tool_call` for tool-calling data (the default for this skill), `math`
    for short checkable answers. Pick it from the task and the data (see Reward
    Functions); only ask when the task fits both, otherwise state the choice in one line.
    For `math`, set `text_column` / `label_column` to the prompt and reference-answer
    columns.
-
-5. **Method** — `lora_grpo` (LoRA adapter, default, recommended) unless the user asks for
-   full fine-tuning, then `grpo` (all weights; much more GPU memory — re-estimate with `grpo` and revisit step 2).
-   Don't ask otherwise.
 
 Don't ask about the GRPO hyperparameters unless the user brings them up.
 
@@ -139,7 +145,7 @@ starting point:
   "lora_alpha": 64,
   "gpu_memory_utilization": 0.4,
   "nproc_per_node": 1,
-  "parent_job_id": "<SDG_JOB_ID>",
+  "data_run_id": "<UPLOADED_DATASET_RUN_ID>",
   "topic": "<1-5 word topic>"
 }
 ```
@@ -161,13 +167,13 @@ choice, and GPU count.
 | `num_train_epochs` | Passes over the data. 1 for a first run or 2000+ samples; 2–3 for <1000 samples |
 | `learning_rate` | Up to ~4B (including ≤2B models): 1e-4 for `lora_grpo`, 5e-5 for `grpo`. Halve for 7–9B; scale by √(rollouts per step ÷ 512) when you change `prompt_batch_size` × `group_size`. Higher than usual GRPO recipes because the verl backend averages a whole batch into one optimizer step (when `prompt_batch_size` ≤ 256) rather than several mini-batch steps. Halve it if the reward collapses |
 | `group_size` | Answers sampled per prompt (8). More gives a steadier signal but costs rollout time |
-| `prompt_batch_size` | Prompts per step (64; training-hub's default is 100 when unset). `prompt_batch_size × group_size` must be divisible by `4 × nproc_per_node`. Must not exceed the training rows (`n_train`, or the dataset size if smaller), or there is no full batch and the job fails after the GPUs are allocated; prompts dropped for exceeding `max_prompt_length` don't count. Each epoch runs `rows ÷ prompt_batch_size` steps rounded down and skips the leftover rows (103 rows at 64 trains on 64 per epoch), so prefer a batch size that divides the rows or leaves few over |
+| `prompt_batch_size` | Prompts per step (64; 100 if unset). `prompt_batch_size × group_size` must be divisible by `4 × nproc_per_node`. Must not exceed the training rows (capped by `n_train`, minus prompts too long for `max_prompt_length`), or the job fails after GPU allocation. Each epoch skips the leftover `rows mod prompt_batch_size` rows, so prefer a value that divides the rows |
 | `max_prompt_length` | Must fit the longest prompt **including the tool definitions** (they are added to the system prompt); longer prompts are **dropped**. 2048 for a few small tools; raise it for many or large tool schemas |
 | `max_tokens` | Longest answer. 512 for a single tool call (thinking models may need 1024); ~1024 for step-by-step math |
 | `temperature` | Rollout sampling temperature. 1.0 keeps answers varied enough to learn from |
 | `lora_r` / `lora_alpha` | `lora_grpo` only: 32 / 64. Not allowed with `grpo` |
 | `n_train` | Cap on training samples (default 5000). Raise it to use a larger dataset fully |
-| `nproc_per_node` | From step 2; rollout and training share the GPUs |
+| `nproc_per_node` | From step 3; rollout and training share the GPUs |
 | `gpu_memory_utilization` | GPU fraction for the vLLM rollout engine (0.4). Lower it on out-of-memory |
 | `language_model_only` | Leave unset: the job sets it automatically for multimodal checkpoints (e.g. Qwen3.5) so vLLM loads only the text model. Set `false` only to override |
 | `topic` | **Required.** 1–5 word description of what the model does (e.g. "calendar tool calling"). Infer it from the task if not stated |
@@ -178,8 +184,8 @@ and say WHY you chose it: "2 epochs because the dataset is small (400 samples)" 
 
 ### Job Chaining
 
-Set `parent_job_id` to the SDG job ID, or `data_run_id` to an uploaded dataset or split —
-never both. The worker resolves the dataset, downloads it, and flattens it into the
+Set `data_run_id` to an uploaded dataset or split, or (`math` only) `parent_job_id` to the
+SDG job ID — never both. The worker resolves the dataset, downloads it, and flattens it into the
 single JSONL training-hub reads. No manual data path configuration needed.
 
 ## Data Format
@@ -251,10 +257,20 @@ offer OSFT on reference responses instead.
   the per-GPU need; lowering them mostly saves time and CPU memory, not GPU memory
 - Checkpoints are saved during training; only the final one is exported
 
-## After Training
+## Hold-out for evaluation
 
-The trained model is registered in MLflow's model registry. `lora_grpo` exports a LoRA
-adapter, which evaluation merges into the base model before serving it; `grpo` exports the
-full merged weights. Offer an eval job on the trained model (its `training_job_id`) to
-compare it with the base model; the weights can also be downloaded from the job's MLflow
-run.
+The reward during training is not a test score: measuring the model needs prompts it never
+trained on. Accept the workflow's "Hold out a portion first" option (`split_dataset` before
+training, train on the complement) or use a separate eval set — uploaded for `tool_call`
+(SDG can't generate tool-call data yet), or an SDG run for `math` — and keep the held-out
+run ID. The generative eval reads a `messages` column by default; a held-out set with only
+the GRPO fields (`question`, `tools`, `target_*`) needs its columns mapped in the eval.
+
+## After training — recommend evaluation in the handoff
+
+Once training succeeds, finish with the workflow's single `signal_subagent_completion`
+call — do NOT offer evaluation yourself. In the summary, recommend a generative eval of
+the trained model (its `training_job_id`) against the base model on the same held-out set,
+and name the held-out run ID and its columns. `lora_grpo` exports a LoRA adapter, which the
+eval merges into the base model; `grpo` exports full merged weights. Both are registered in
+MLflow's model registry.

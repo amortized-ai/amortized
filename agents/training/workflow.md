@@ -62,7 +62,7 @@ the config — do not call `validate_training_job` until you have.
 |-------|----------|
 | `training-knowledge-ingestion-osft` | Knowledge ingestion, FAQ bots, doc-grounded QA |
 | `training-classifier` | Text classifiers / decision models, intent routers, topic/sentiment |
-| `training-grpo` | Reinforcement learning (GRPO) against a checkable reference answer — math, short answers, tool calls |
+| `training-verifiable-tasks-grpo` | Reinforcement learning (GRPO) against a checkable reference answer — math, short answers, tool calls |
 
 **How to choose:** Knowledge ingestion / doc-grounded QA → OSFT (default,
 recommended). Classify text into a fixed set of categories (intent routing,
@@ -71,14 +71,14 @@ classification **head** (`classifier_sft`; best accuracy + calibration) and offe
 embedding router (`embedding_sft`) when the user wants embeddings/semantic routing.
 Every prompt has a short, checkable reference answer and the user wants the model to get
 that answer right (math, short-answer QA, tool calls), or the user asks for GRPO/RL →
-`training-grpo`.
+`training-verifiable-tasks-grpo`.
 
 Load the matching skill with the `skill` tool —
 `skill({ name: "training-knowledge-ingestion-osft" })` for OSFT,
 `skill({ name: "training-classifier" })` for classifiers, or
-`skill({ name: "training-grpo" })` for GRPO — each has detailed
+`skill({ name: "training-verifiable-tasks-grpo" })` for GRPO — each has detailed
 requirement-gathering steps, tool parameters, and hyperparameter guidance. The OSFT
-skill bundles the supported-model list and a config template.
+and GRPO skills each bundle their own supported-model list and config template.
 
 **The classifier skill differs from the LLM sub-skills:** it trains a classification
 head or an embedding model (no lora/qlora/osft/sft generative method choice), and the
@@ -89,9 +89,9 @@ sub-skills. The classifier skill covers its own device choice.
 
 ## Student Model Selection
 
-Read `supported_models.json` (bundled with the `training-knowledge-ingestion-osft` skill) for the
-list of recommended models. You MUST show VRAM estimates before presenting model
-options.
+Read `supported_models.json` (bundled with the `training-knowledge-ingestion-osft` skill; the
+GRPO skill uses its own) for the list of recommended models. You MUST show VRAM
+estimates before presenting model options.
 
 1. Select the models from the file you will offer as options (suited to
    the task and the compute budget) — don't estimate the whole file
@@ -110,8 +110,9 @@ Requirement Gathering section describes the validation flow — follow it.
 
 You MUST show VRAM estimates before presenting method options.
 
-1. Estimate all methods (lora, qlora, osft, sft) for the selected
-   model's `model_name_or_path` with ONE `estimate_training_resources_batch` call
+1. Estimate all methods for the selected model's `model_name_or_path` with ONE
+   `estimate_training_resources_batch` call — lora, qlora, osft, sft; for the GRPO
+   skill, lora_grpo and grpo
 2. Show a VRAM comparison card with ALL collected estimates
 3. THEN present method options
 
@@ -239,13 +240,13 @@ batching error.
 Determine which training sub-skill to use based on the handoff context:
 knowledge-ingestion/OSFT for doc-grounded QA, `training-classifier` for
 classifying text into a fixed set of categories (decision models, intent routers,
-sentiment/topic), or `training-grpo` for reinforcement learning against a checkable
+sentiment/topic), or `training-verifiable-tasks-grpo` for reinforcement learning against a checkable
 reference answer (or when the user asks for GRPO/RL). The classifier skill defaults to a
 classification **head**
 (`classifier_sft`) and offers an embedding router (`embedding_sft`) as an option —
 that choice is made inside the skill, not here. Load the matching skill
 (`skill({ name: "training-knowledge-ingestion-osft" })`,
-`skill({ name: "training-classifier" })` or `skill({ name: "training-grpo" })`). You MUST load it before Phase 2 — it
+`skill({ name: "training-classifier" })` or `skill({ name: "training-verifiable-tasks-grpo" })`). You MUST load it before Phase 2 — it
 contains the detailed guidance (the OSFT skill also bundles the supported-model
 list). For the classifier skill, skip the VRAM/model-size/method steps.
 
