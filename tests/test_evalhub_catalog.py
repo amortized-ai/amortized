@@ -276,7 +276,24 @@ async def test_name_lookup_is_exact(hub, name, capability, expected):
 async def test_unknown_name_offers_no_substitute(hub):
     result = catalog.find(await entries(hub), SERVED, name="gsm9k")
     assert result["benchmarks"] == []
-    assert "do not suggest a substitute" in result["next"]
+    assert "do not suggest a substitute and do not browse on your own" in result["next"]
+    assert "could not be searched" not in result["next"]
+
+
+async def test_unknown_name_names_every_provider_it_could_not_search(hub):
+    unavailable = {"p1": "not registered", "p2": "not registered"}
+    result = catalog.find(await entries(hub), SERVED, name="gsm9k", unavailable=unavailable)
+    assert result["next"].startswith(
+        "No benchmark is named 'gsm9k' in the benchmark providers searched"
+        " (amortized-lighteval). p1 could not be searched (not registered); p2 could not be"
+        " searched (not registered), so it may be in one of them; their benchmarks can't be"
+        " used until they are registered."
+    )
+    nothing = catalog.find([], SERVED, name="gsm9k", unavailable={"p1": "not registered"})
+    assert nothing["next"].startswith(
+        "'gsm9k' could not be looked up: no benchmark provider could be searched. p1 could not"
+        " be searched (not registered), so it may be there;"
+    )
 
 
 # --------------------------------------------------------------------------- #

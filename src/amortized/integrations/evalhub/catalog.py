@@ -495,11 +495,14 @@ def find(
     name: str = "",
     picks: dict[str, str] | None = None,
     answer: str = "",
+    unavailable: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    """`unavailable`: providers load() could not read (id -> reason), named when a
+    lookup by name finds nothing, since the benchmark may be in one of them."""
     statuses = {id(e): compatibility(e, capability) for e in entries}
     groups = overlaps(entries)
     if name:
-        return _by_name(entries, capability, name, statuses, groups)
+        return _by_name(entries, capability, name, statuses, groups, unavailable or {})
     shown = _fold(entries, groups, statuses)
     # Only entries verified on the pinned image are offered: an unknown one cannot be
     # approved (resolve_recipe). Its own reason is shown when it is looked up by name.
@@ -621,12 +624,23 @@ def _prefixes(provider: Provider) -> set[str]:
     return {normalize(n) for n in names} - {""}
 
 
+_ASK_NOT_BROWSE = (
+    "do not suggest a substitute and do not browse on your own: ask the user for the exact"
+    " name, or whether they want to browse (find_benchmarks without a name)."
+)
+
+
+def _skipped(unavailable: dict[str, str]) -> str:
+    return "; ".join(f"{p} could not be searched ({reason})" for p, reason in unavailable.items())
+
+
 def _by_name(
     entries: list[Entry],
     capability: Capability,
     name: str,
     statuses: dict[int, tuple[str, str]],
     groups: dict[tuple[str, str], list[Entry]],
+    unavailable: dict[str, str],
 ) -> dict[str, Any]:
     key = normalize(name)
     names = {id(e): {normalize(e.id), normalize(e.name)} for e in entries}
@@ -641,11 +655,26 @@ def _by_name(
     )
     benchmarks = [view(e, capability, groups) for e in found]
     compatible = [b for b in benchmarks if b["compatibility"] == "compatible"]
-    if not benchmarks:
-        next_step = (
-            f"No benchmark is named {name!r}. Say so; do not suggest a substitute. Ask for the"
-            " exact name, or browse by calling find_benchmarks without a name."
+    many = len(unavailable) > 1
+    if not benchmarks and unavailable:
+        # Only the providers read: Eval Hub's own (RHOAI's built-ins) are never searched.
+        searched = ", ".join(dict.fromkeys(e.provider.id for e in entries))
+        head = (
+            f"No benchmark is named {name!r} in the benchmark providers searched ({searched})."
+            if searched
+            else f"{name!r} could not be looked up: no benchmark provider could be searched."
         )
+        where = (
+            "in one of them; their benchmarks can't be used until they are registered"
+            if many
+            else "there; its benchmarks can't be used until it is registered"
+        )
+        next_step = (
+            f"{head} {_skipped(unavailable)}, so it may be {where}. Tell the user this; "
+            + _ASK_NOT_BROWSE
+        )
+    elif not benchmarks:
+        next_step = f"No benchmark is named {name!r}. Say so; " + _ASK_NOT_BROWSE
     elif len(compatible) == 1:
         next_step = "Call get_benchmark with the compatible match's provider_id and id."
     elif compatible:
@@ -658,6 +687,11 @@ def _by_name(
             "Explain the reason it cannot run as requested and the ways forward it names."
             " Do not offer a different benchmark in its place."
         )
+        if unavailable:
+            next_step += (
+                f" {_skipped(unavailable)}, so {'one of them' if many else 'it'} may have a"
+                " copy that can run; tell the user that too."
+            )
     return {"step": "matches", "benchmarks": benchmarks, "next": next_step}
 
 

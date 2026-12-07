@@ -171,6 +171,7 @@ async def find_benchmarks(request: FindBenchmarksRequest) -> dict[str, Any]:
             name=request.name.strip(),
             picks=request.picks,
             answer=request.answer.strip(),
+            unavailable=unavailable,
         )
     except catalog.ChoiceError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

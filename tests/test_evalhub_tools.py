@@ -240,6 +240,31 @@ async def test_benchmark_tools_name_a_missing_provider(lm_eval_missing):
         {"id": LM, "reason": "not registered on this deployment's Eval Hub"}
     ]
     assert found["benchmarks"]  # LightEval's copy is still offered
+    assert "could not be searched" not in found["next"]
+    # Only in lm-eval: the hint names the provider it could be in.
+    found = await evals.find_benchmarks(
+        evals.FindBenchmarksRequest(model=model, name="leaderboard_mmlu_pro")
+    )
+    assert found["benchmarks"] == []
+    assert found["next"] == (
+        "No benchmark is named 'leaderboard_mmlu_pro' in the benchmark providers searched"
+        " (amortized-lighteval). amortized-lm-eval could not be searched (not registered on"
+        " this deployment's Eval Hub), so it may be there; its benchmarks can't be used until"
+        " it is registered. Tell the user this; do not suggest a substitute and do not browse"
+        " on your own: ask the user for the exact name, or whether they want to browse"
+        " (find_benchmarks without a name)."
+    )
+    # A match that can't run here (likelihood on a chat-only endpoint): lm-eval's copy might.
+    chat_only = evals.BenchmarkModel(endpoint=ENDPOINT)
+    found = await evals.find_benchmarks(
+        evals.FindBenchmarksRequest(model=chat_only, name="arc:easy")
+    )
+    assert [b["compatibility"] for b in found["benchmarks"]] == ["incompatible"]
+    assert found["next"].endswith(
+        " Do not offer a different benchmark in its place. amortized-lm-eval could not be"
+        " searched (not registered on this deployment's Eval Hub), so it may have a copy that"
+        " can run; tell the user that too."
+    )
     with pytest.raises(HTTPException) as got:
         await evals.get_benchmark(
             evals.GetBenchmarkRequest(provider_id=LM, id="gsm8k", model=model)
