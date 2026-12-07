@@ -1,6 +1,8 @@
 """Tests for job CRUD API endpoints."""
 
+import json
 import os
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -690,7 +692,7 @@ class TestGRPOConfirmCardWarnings:
             "algorithm": "lora_grpo",
             "model_name_or_path": "Qwen/Qwen3.5-0.8B",
             "data_run_id": "d" * 32,
-            "prompt_batch_size": 64,
+            "prompt_batch_size": 60,
         }
         resp = await client.post("/api/v1/jobs/training/validate", json=body)
         assert resp.status_code == 200, resp.text
@@ -701,3 +703,97 @@ class TestGRPOConfirmCardWarnings:
         assert resp.json()["warnings"] == [
             "n_train (500) is larger than the dataset (300 rows): training uses all 300 rows."
         ]
+
+
+VALIDATE_TRAINING = "/api/v1/jobs/training/validate"
+CREATE_TRAINING = "/api/v1/jobs/training"
+GRPO_BODY = {
+    "algorithm": "lora_grpo",
+    "model_name_or_path": "Qwen/Qwen3-0.6B",
+    "data_run_id": "d" * 32,
+}
+
+
+@pytest.fixture
+def serve_rows(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """Make GRPO_BODY's data run one JSONL file of ``rows`` question/answer rows; the row
+    check and the record count then parse it as they would a real MLflow artifact."""
+    from amortized.api import datasets as datasets_api
+
+    def serve(rows: int) -> None:
+        jsonl = "\n".join(json.dumps({"question": f"q{i}", "answer": "1"}) for i in range(rows))
+
+        class _Client:
+            async def get_artifact(self, _run: object, _path: str) -> bytes:
+                return jsonl.encode()
+
+        async def _find(_client: object, _run: object) -> list[str]:
+            return ["data.jsonl"]
+
+        monkeypatch.setattr(datasets_api, "_mlflow_client", lambda: _Client())
+        monkeypatch.setattr(datasets_api, "_find_dataset_artifacts", _find)
+
+    return serve
+
+
+class TestGRPORowCount:
+    """verl runs rows // prompt_batch_size steps per epoch: no full batch fails with
+    ZeroDivisionError after GPU allocation, and a remainder is skipped every epoch."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [VALIDATE_TRAINING, CREATE_TRAINING])
+    @pytest.mark.parametrize(
+        ("rows", "overrides", "expected"),
+        [
+            (20, {"prompt_batch_size": 64}, "prompt_batch_size (64)"),
+            (20, {}, "prompt_batch_size (100)"),
+            (99, {}, "prompt_batch_size (100)"),
+            (300, {"prompt_batch_size": 64, "n_train": 50}, "n_train is 50"),
+            (20, {"prompt-batch-size": 64}, "prompt_batch_size (64)"),
+        ],
+    )
+    async def test_rejects_less_than_one_batch(
+        self,
+        client: httpx.AsyncClient,
+        serve_rows: Callable[[int], None],
+        path: str,
+        rows: int,
+        overrides: dict[str, object],
+        expected: str,
+    ) -> None:
+        serve_rows(rows)
+        resp = await client.post(path, json={**GRPO_BODY, **overrides})
+        assert resp.status_code == 422, resp.text
+        assert expected in resp.json()["message"]
+        assert (await client.get("/api/v1/jobs")).json() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rows", "overrides", "warnings"),
+        [
+            (20, {"prompt_batch_size": 20}, []),
+            (100, {}, []),
+            # 103 = 2 x 51 + 1: one row left over is below the warning share.
+            (103, {"prompt_batch_size": 51}, []),
+            (
+                103,
+                {"prompt_batch_size": 64},
+                [
+                    "prompt_batch_size (64) does not divide the 103 training rows: each epoch"
+                    " runs 1 step and skips 39 rows (37%), a different random set each epoch."
+                ],
+            ),
+        ],
+    )
+    async def test_validate_accepts_full_batches(
+        self,
+        client: httpx.AsyncClient,
+        serve_rows: Callable[[int], None],
+        rows: int,
+        overrides: dict[str, object],
+        warnings: list[str],
+    ) -> None:
+        serve_rows(rows)
+        resp = await client.post(VALIDATE_TRAINING, json={**GRPO_BODY, **overrides})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == warnings

@@ -39,7 +39,8 @@ right arguments, not just to copy a format.
 You will gather requirements and call `validate_training_job` with the appropriate
 parameters. The tool validates all fields and rejects invalid combinations (e.g. a
 dataset without the columns the reward needs, `prompt_batch_size × group_size` not
-divisible by `4 × nproc_per_node`, or LoRA fields with full-weight `grpo`).
+divisible by `4 × nproc_per_node`, `prompt_batch_size` (default 100) larger than the
+training rows, or LoRA fields with full-weight `grpo`).
 
 **VRAM estimates.** The workflow's estimate tools model GRPO: set `method` to `lora_grpo`
 or `grpo` and pass the config's `max_prompt_length`, `max_tokens`,
@@ -93,7 +94,8 @@ Ask the user, one question per message:
 2. **GPUs** — Set `nproc_per_node` to the smallest GPU count whose per-GPU estimate fits
    the GPU's memory. Stay within the compute budget gathered in
    the workflow (H100 80 GB by default) and briefly explain the choice. Keep
-   `prompt_batch_size × group_size` divisible by `4 × nproc_per_node` when you change it.
+   `prompt_batch_size × group_size` divisible by `4 × nproc_per_node` when you change it,
+   and `prompt_batch_size` no larger than the training rows (see Training Parameters).
 
 3. **Training data** — `parent_job_id` (SDG job) or `data_run_id` (uploaded dataset /
    split), as in the workflow's Job Chaining. Ask for it if not already in the
@@ -159,7 +161,7 @@ choice, and GPU count.
 | `num_train_epochs` | Passes over the data. 1 for a first run or 2000+ samples; 2–3 for <1000 samples |
 | `learning_rate` | Up to ~4B (including ≤2B models): 1e-4 for `lora_grpo`, 5e-5 for `grpo`. Halve for 7–9B; scale by √(rollouts per step ÷ 512) when you change `prompt_batch_size` × `group_size`. Higher than usual GRPO recipes because the verl backend averages a whole batch into one optimizer step (when `prompt_batch_size` ≤ 256) rather than several mini-batch steps. Halve it if the reward collapses |
 | `group_size` | Answers sampled per prompt (8). More gives a steadier signal but costs rollout time |
-| `prompt_batch_size` | Prompts per step (64). `prompt_batch_size × group_size` must be divisible by `4 × nproc_per_node` |
+| `prompt_batch_size` | Prompts per step (64; training-hub's default is 100 when unset). `prompt_batch_size × group_size` must be divisible by `4 × nproc_per_node`. Must not exceed the training rows (`n_train`, or the dataset size if smaller), or there is no full batch and the job fails after the GPUs are allocated; prompts dropped for exceeding `max_prompt_length` don't count. Each epoch runs `rows ÷ prompt_batch_size` steps rounded down and skips the leftover rows (103 rows at 64 trains on 64 per epoch), so prefer a batch size that divides the rows or leaves few over |
 | `max_prompt_length` | Must fit the longest prompt **including the tool definitions** (they are added to the system prompt); longer prompts are **dropped**. 2048 for a few small tools; raise it for many or large tool schemas |
 | `max_tokens` | Longest answer. 512 for a single tool call (thinking models may need 1024); ~1024 for step-by-step math |
 | `temperature` | Rollout sampling temperature. 1.0 keeps answers varied enough to learn from |

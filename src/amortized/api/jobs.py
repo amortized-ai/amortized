@@ -576,6 +576,30 @@ def _grpo_n_train_warning(config: dict[str, Any], record_count: int | None) -> l
     ]
 
 
+# Skipping less than this share of the training rows each epoch isn't worth a warning.
+_GRPO_SKIPPED_ROWS_WARN_SHARE = 0.1
+
+
+def _grpo_skipped_rows_warning(config: dict[str, Any], record_count: int | None) -> list[str]:
+    """verl's train loader drops the last partial batch (steps per epoch = rows //
+    prompt_batch_size) and reshuffles every epoch, so the remainder is skipped each epoch.
+    training-hub rounds up instead, but only to set save_freq."""
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    if algorithm not in _GRPO_ALGORITHMS or record_count is None:
+        return []
+    batch = _grpo_prompt_batch_size(config)
+    rows = min(record_count, int(config.get("n_train") or _GRPO_DEFAULT_N_TRAIN))
+    steps, skipped = divmod(rows, batch)
+    # No full batch is a validation error, raised by _grpo_row_count_violations.
+    if steps == 0 or skipped < _GRPO_SKIPPED_ROWS_WARN_SHARE * rows:
+        return []
+    return [
+        f"prompt_batch_size ({batch}) does not divide the {rows} training rows: each epoch"
+        f" runs {steps} step{'s' if steps > 1 else ''} and skips {skipped} rows"
+        f" ({skipped * 100 // rows}%), a different random set each epoch."
+    ]
+
+
 async def _validate_model_source(
     config: dict[str, Any],
     db: asyncpg.Connection,
@@ -1623,6 +1647,7 @@ async def validate_training_job(
     model_checks = await check_models_or_raise(JobType.training.value, config)
     record_count = await _dataset_record_count(data_run)
     model_warnings += _grpo_n_train_warning(config, record_count)
+    model_warnings += _grpo_skipped_rows_warning(config, record_count)
 
     return ValidatedJobConfig(
         job_type=JobType.training,

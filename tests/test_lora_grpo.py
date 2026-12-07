@@ -428,6 +428,44 @@ class TestGRPOApiChecks:
                 "n_train (500) is larger than the dataset (300 rows): training uses all 300 rows."
             ]
 
+    @pytest.mark.parametrize(
+        ("config", "record_count", "expected"),
+        [
+            # verl runs 103 // 64 = 1 step per epoch and drops the other 39 rows.
+            (
+                {"algorithm": "lora_grpo", "prompt_batch_size": 64},
+                103,
+                "prompt_batch_size (64) does not divide the 103 training rows: each epoch runs"
+                " 1 step and skips 39 rows (37%), a different random set each epoch.",
+            ),
+            # n_train caps the rows training sees.
+            (
+                {"algorithm": "grpo", "prompt_batch_size": 64, "n_train": 103},
+                1000,
+                "each epoch runs 1 step and skips 39 rows",
+            ),
+            ({"algorithm": "lora_grpo", "prompt_batch_size": 64}, 128, None),
+            # 10 of 330 rows (3%) is below the warning share.
+            ({"algorithm": "lora_grpo", "prompt_batch_size": 64}, 330, None),
+            # Unset: training-hub's defaults (100 prompts, first 5000 rows).
+            ({"algorithm": "lora_grpo"}, 10_000, None),
+            # No full batch is a validation error, not this warning.
+            ({"algorithm": "lora_grpo", "prompt_batch_size": 64}, 20, None),
+            ({"algorithm": "lora_grpo", "prompt_batch_size": 64}, None, None),
+            ({"algorithm": "lora_sft", "prompt_batch_size": 64}, 103, None),
+        ],
+    )
+    def test_skipped_rows_per_epoch_warns(
+        self, config: dict[str, Any], record_count: int | None, expected: str | None
+    ) -> None:
+        from amortized.api import jobs as jobs_api
+
+        warnings = jobs_api._grpo_skipped_rows_warning(config, record_count)
+        if expected is None:
+            assert warnings == []
+        else:
+            assert len(warnings) == 1 and expected in warnings[0]
+
     @pytest.mark.asyncio
     async def test_callable_params_rejected(self) -> None:
         from amortized.api import jobs as jobs_api
@@ -448,9 +486,64 @@ class TestGRPOApiChecks:
         # training-hub maps `reward-fn` to --reward-fn, so it must not bypass the check.
         payload = {"algorithm": "lora_grpo", "model_name_or_path": "m", key: "os.system"}
         config = TrainingJobRequest(config_json=json.dumps(payload)).model_dump()
-        assert config[key] == "os.system"
+        normalized = key.replace("-", "_")
+        assert key not in config and config[normalized] == "os.system"
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert any(normalized in e and "arbitrary code" in e for e in errors)
+        # A config that skips the request model (e.g. a stored one) is still caught.
+        errors = await jobs_api._validate_training_data(payload, "", None)  # type: ignore[arg-type]
         assert any(key in e and "arbitrary code" in e for e in errors)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("via_config_json", [False, True])
+    @pytest.mark.parametrize(
+        ("hyphenated", "rows", "expected"),
+        [
+            ({"n-train": 50, "prompt_batch_size": 64}, 300, "n_train is 50"),
+            ({"prompt-batch-size": 128}, 100, "prompt_batch_size (128)"),
+        ],
+    )
+    async def test_hyphenated_keys_reach_row_count_check(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        hyphenated: dict[str, int],
+        rows: int,
+        expected: str,
+        via_config_json: bool,
+    ) -> None:
+        # training-hub reads `n-train` as n_train; the check must see the same value.
+        payload = {"algorithm": "lora_grpo", "model_name_or_path": "m", **hyphenated}
+        request = (
+            TrainingJobRequest(config_json=json.dumps(payload))
+            if via_config_json
+            else TrainingJobRequest.model_validate(payload)
+        )
+        config = request.model_dump(exclude_none=True, exclude_unset=True)
+        assert not any("-" in k for k in config)
+        errors = await self._violations(
+            monkeypatch, {"question": "q", "answer": "a"}, config, (rows,)
+        )
+        assert errors and expected in errors[0]
+
+    @pytest.mark.parametrize("via_config_json", [False, True])
+    def test_hyphenated_group_size_reaches_rollout_split_check(self, via_config_json: bool) -> None:
+        payload = {"algorithm": "lora_grpo", "model_name_or_path": "m"}
+        payload |= {"group-size": 3, "prompt-batch-size": 5}
+        with pytest.raises(ValidationError, match=r"prompt_batch_size \(5\) x group_size \(3\)"):
+            if via_config_json:
+                TrainingJobRequest(config_json=json.dumps(payload))
+            else:
+                TrainingJobRequest.model_validate(payload)
+
+    @pytest.mark.parametrize("via_config_json", [False, True])
+    def test_request_rejects_key_spelled_both_ways(self, via_config_json: bool) -> None:
+        payload = {"algorithm": "lora_grpo", "model_name_or_path": "m", "n-train": 50}
+        payload["n_train"] = 60
+        with pytest.raises(ValidationError, match="n-train and n_train set the same parameter"):
+            if via_config_json:
+                TrainingJobRequest(config_json=json.dumps(payload))
+            else:
+                TrainingJobRequest.model_validate(payload)
 
     @pytest.mark.asyncio
     async def test_same_key_spelled_twice_rejected(self) -> None:

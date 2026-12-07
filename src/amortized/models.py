@@ -66,8 +66,31 @@ class _ConfigJsonMixin(BaseModel):
                         len(ignored),
                         ", ".join(ignored),
                     )
-                return parsed
+                # Runs last among the before-validators, so a subclass's own key handling
+                # never sees config_json's contents; this hook gives it them.
+                return cls._normalize_config_keys(parsed)
         return data
+
+    @classmethod
+    def _normalize_config_keys(cls, data: dict[str, Any]) -> dict[str, Any]:
+        return data
+
+
+def canonical_training_keys(data: dict[str, Any]) -> dict[str, Any]:
+    """training-hub reads each config key as ``"--" + key.replace("_", "-")``, so ``n-train``
+    and ``n_train`` set the same parameter. Store the underscore spelling, so every check
+    here reads the key training-hub will use; a key given both ways is rejected."""
+    canonical: dict[str, Any] = {}
+    spelled: dict[str, str] = {}
+    for key, value in data.items():
+        name = key.replace("-", "_") if isinstance(key, str) else key
+        if name in spelled:
+            both = " and ".join(sorted((spelled[name], key)))
+            msg = f"{both} set the same parameter ({name}): keep only one spelling"
+            raise ValueError(msg)
+        spelled[name] = key
+        canonical[name] = value
+    return canonical
 
 
 class JobType(StrEnum):
@@ -101,6 +124,19 @@ class ComputeSpec(BaseModel):
 
 class TrainingJobConfig(BaseModel):
     model_config = {"extra": "allow"}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonical_keys(cls, data: Any) -> Any:
+        # A config_json request is normalized after its expansion (_normalize_config_keys);
+        # its flat keys are dropped anyway.
+        if isinstance(data, dict) and data.get("config_json") in (None, ""):
+            return canonical_training_keys(data)
+        return data
+
+    @classmethod
+    def _normalize_config_keys(cls, data: dict[str, Any]) -> dict[str, Any]:
+        return canonical_training_keys(data)
 
     algorithm: str = Field(
         ..., description="Training algorithm (sft, lora_sft, osft, dpo, grpo, lora_grpo, kto, gkd)"
