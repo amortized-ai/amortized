@@ -241,10 +241,18 @@ offer OSFT on reference responses instead.
 ## Compute Requirements
 
 - GRPO needs at least 1 GPU; there is no CPU path
-- If a run runs out of memory, lower `gpu_memory_utilization`, `max_tokens`, or
-  `prompt_batch_size` (keeping the divisibility rule), or add GPUs
+- If a run runs out of memory: add GPUs (`nproc_per_node`, keeping the divisibility rule),
+  lower `gpu_memory_utilization` (not below 0.3, or rollouts run short of KV cache), lower
+  `max_prompt_length` / `max_tokens` if the longest prompt and answer still fit, or switch
+  `grpo` → `lora_grpo` or a smaller model. verl trains one sequence per GPU at a time and
+  caps the log-prob micro-batch at 2, so `prompt_batch_size` and `group_size` barely change
+  the per-GPU need; lowering them mostly saves time and CPU memory, not GPU memory
 - Checkpoints are saved during training; only the final one is exported
 
 ## After Training
 
-The trained model is registered in MLflow's model registry. The user can deploy it via the serve pipeline or download the adapter weights.
+The trained model is registered in MLflow's model registry. `lora_grpo` exports a LoRA
+adapter, which evaluation merges into the base model before serving it; `grpo` exports the
+full merged weights. Offer an eval job on the trained model (its `training_job_id`) to
+compare it with the base model; the weights can also be downloaded from the job's MLflow
+run.

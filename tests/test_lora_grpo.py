@@ -346,11 +346,15 @@ class TestGRPOApiChecks:
     @pytest.mark.asyncio
     async def test_tool_call_shape_check(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cfg = {"reward_type": "tool_call"}
-        assert not await self._violations(monkeypatch, {"messages": []}, cfg)
         single = {"question": "q", "tools": [], "target_tool_name": "f", "target_arguments": {}}
         assert not await self._violations(monkeypatch, single, cfg)
+        # Multi-turn traces are documented as unsupported, so validation rejects them.
+        errors = await self._violations(monkeypatch, {"messages": []}, cfg)
+        assert errors and "multi-turn `messages`" in errors[0] and "single-turn" in errors[0]
+        # A row that has the single-turn fields is accepted even alongside `messages`.
+        assert not await self._violations(monkeypatch, {**single, "messages": []}, cfg)
         errors = await self._violations(monkeypatch, {"question": "q", "answer": "a"}, cfg)
-        assert errors and "tool-call traces" in errors[0]
+        assert errors and "single-turn tool-call rows" in errors[0]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("reward_type", ["math", "tool_call"])

@@ -486,13 +486,19 @@ def _grpo_column_errors(config: dict[str, Any], algorithm: str, first: dict[str,
     """The columns the chosen reward reads, checked on the dataset's first row."""
     columns = sorted(first.keys())
     if config.get("reward_type") == "tool_call":
-        if "messages" not in first and not _GRPO_TOOL_CALL_FIELDS.issubset(first):
+        if _GRPO_TOOL_CALL_FIELDS.issubset(first):
+            return []
+        if "messages" in first:
             return [
-                f"training data: {algorithm} with reward_type='tool_call' needs tool-call traces —"
-                f" either {sorted(_GRPO_TOOL_CALL_FIELDS)} or multi-turn `messages` — but the"
-                f" dataset has {columns}."
+                f"training data: {algorithm} with reward_type='tool_call' supports single-turn"
+                f" tool calls only ({sorted(_GRPO_TOOL_CALL_FIELDS)}), but the dataset holds"
+                " multi-turn `messages` traces, which aren't supported yet."
             ]
-        return []
+        return [
+            f"training data: {algorithm} with reward_type='tool_call' needs single-turn"
+            f" tool-call rows with {sorted(_GRPO_TOOL_CALL_FIELDS)}, but the dataset has"
+            f" {columns}."
+        ]
     q_col = config.get("text_column")
     a_col = config.get("label_column")
     has_q = q_col in first if q_col else any(c in first for c in _GRPO_QUESTION_COLUMNS)
@@ -825,7 +831,8 @@ _GRPO_ALGORITHMS = {"lora_grpo", "grpo"}
 # Columns prepare_grpo_data.py falls back to when text_column/label_column are unset.
 _GRPO_QUESTION_COLUMNS = ("question", "problem", "prompt", "input", "text")
 _GRPO_ANSWER_COLUMNS = ("ground_truth", "answer", "label", "category", "output")
-# training-hub's single-turn tool_call format (multi-turn traces use `messages` instead).
+# training-hub's single-turn tool_call format, the only one supported (multi-turn `messages`
+# traces are rejected, matching the field description and the GRPO skill).
 _GRPO_TOOL_CALL_FIELDS = {"question", "tools", "target_tool_name", "target_arguments"}
 
 # training-hub params it resolves by importing a dotted module path (arbitrary code).

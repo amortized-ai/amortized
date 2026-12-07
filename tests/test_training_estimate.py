@@ -334,7 +334,9 @@ class TestRunTrainingEstimate:
 _SCRIPT = training_estimate._SCRIPT
 
 
-def _load_script(monkeypatch: pytest.MonkeyPatch, estimate: Any) -> tuple[Any, list[dict]]:
+def _load_script(
+    monkeypatch: pytest.MonkeyPatch, estimate: Any
+) -> tuple[Any, list[dict[str, Any]]]:
     """Load estimate_vram.py against a stub training_hub memory estimator."""
     seen: list[dict[str, Any]] = []
 
