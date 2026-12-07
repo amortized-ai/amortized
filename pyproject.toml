@@ -10,6 +10,9 @@ license = {text = "Apache-2.0"}
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
+    # FastAPI's request telemetry calls opentelemetry._logs.get_logger with arguments 1.46.0
+    # doesn't take, so every request through the app raises a TypeError.
+    "opentelemetry-api<1.46",
     "uvicorn[standard]>=0.30.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",

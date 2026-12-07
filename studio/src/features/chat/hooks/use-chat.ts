@@ -520,6 +520,9 @@ export function useChat() {
     () => (persisted ? persisted.map(toChatMessage) : []),
     [persisted],
   )
+  const transcriptRevision = useChatStore(
+    (s) => s.transcriptRevisions[s.currentConversationId ?? ""] ?? 0,
+  )
 
   const [thinkingStep, setThinkingStep] = useState<string | null>(null)
 
@@ -1308,6 +1311,7 @@ export function useChat() {
 
   return {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,
