@@ -62,7 +62,7 @@ class KubernetesBackend:
             from kubernetes_asyncio import config
             from kubernetes_asyncio.client import ApiClient
 
-            config.load_incluster_config()  # type: ignore[no-untyped-call]
+            config.load_incluster_config()  # type: ignore[no-untyped-call, unused-ignore]
             self._client = ApiClient()
         return self._client
 
