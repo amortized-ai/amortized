@@ -7583,6 +7583,19 @@
             "title": "Prompt Batch Size",
             "description": "lora_grpo/grpo: unique prompts per step (default 100). prompt_batch_size x group_size must be divisible by 4 x nproc_per_node."
           },
+          "n_train": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "N Train",
+            "description": "lora_grpo/grpo: cap on training rows; training uses the first n_train rows (default 5000)."
+          },
           "max_tokens": {
             "anyOf": [
               {

@@ -252,6 +252,14 @@ class TrainingJobConfig(BaseModel):
             " must be divisible by 4 x nproc_per_node."
         ),
     )
+    n_train: int | None = Field(
+        None,
+        ge=1,
+        description=(
+            "lora_grpo/grpo: cap on training rows; training uses the first n_train rows"
+            " (default 5000)."
+        ),
+    )
     max_tokens: int | None = Field(
         None, ge=1, description="lora_grpo/grpo: max response tokens per rollout (default 512)"
     )

@@ -673,3 +673,31 @@ class TestClassifierTrainingDataColumns:
         assert not await self._violations(
             monkeypatch, {"text": "q", "label": 0, "options": ["a", "b"]}, cfg
         )
+
+
+class TestGRPOConfirmCardWarnings:
+    @pytest.mark.asyncio
+    async def test_validate_warns_when_n_train_exceeds_dataset(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import amortized.api.jobs as jobs_mod
+
+        async def _count(_run_id: str) -> int:
+            return 300
+
+        monkeypatch.setattr(jobs_mod, "_dataset_record_count", _count)
+        body = {
+            "algorithm": "lora_grpo",
+            "model_name_or_path": "Qwen/Qwen3.5-0.8B",
+            "data_run_id": "d" * 32,
+            "prompt_batch_size": 64,
+        }
+        resp = await client.post("/api/v1/jobs/training/validate", json=body)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == []
+
+        resp = await client.post("/api/v1/jobs/training/validate", json={**body, "n_train": 500})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == [
+            "n_train (500) is larger than the dataset (300 rows): training uses all 300 rows."
+        ]

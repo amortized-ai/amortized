@@ -287,31 +287,10 @@ async def _validate_training_data(
             " hash whose custom code you reviewed (a branch or tag can change before the"
             " job runs)"
         )
-    callables = sorted(k for k in _THUB_CALLABLE_KEYS if config.get(k))
-    if callables:
-        # training-hub imports these as dotted module paths inside the training pod, which
-        # holds storage and MLflow credentials — arbitrary code, so not accepted from a request.
-        errors.append(
-            f"{', '.join(callables)} cannot be set on a job: training-hub would import"
-            " arbitrary code. Use reward_type (math or tool_call) for lora_grpo/grpo instead."
-        )
+    errors += _thub_key_errors(config)
     algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
-    lora_knobs = sorted(k for k in _LORA_TUNABLE_FIELDS if config.get(k) is not None)
-    if algorithm == "grpo" and lora_knobs:
-        errors.append(
-            f"{', '.join(lora_knobs)} cannot be set for grpo: it trains all model weights."
-            " Use algorithm lora_grpo to train a LoRA adapter."
-        )
-    if algorithm in ("lora_grpo", "grpo"):
-        backend = str(config.get("backend") or "").strip().lower()
-        if backend and backend != "verl":
-            # The adapter/checkpoint export reads verl's
-            # checkpoints/global_step_*/actor/lora_adapter layout; any other backend would
-            # finish training and then fail to upload an adapter. Reject it at the boundary.
-            errors.append(
-                f"backend {backend!r} is not supported for {algorithm}: only the verl"
-                " backend is available (remove `backend` or set it to 'verl')"
-            )
+    if algorithm in _GRPO_ALGORITHMS:
+        errors += _grpo_config_errors(config, algorithm)
     data_path = config.get("data_path", "")
     data_run_id = str(config.get("data_run_id", "") or "")
 
@@ -353,6 +332,60 @@ async def _validate_training_data(
     if not errors:
         errors += await _training_shape_violations(config, parent_job_id, db)
 
+    return errors
+
+
+def _thub_key_errors(config: dict[str, Any]) -> list[str]:
+    """training-hub finds each key's parameter as "--" + key.replace("_", "-"), so `reward-fn`
+    reaches the same parameter as `reward_fn`. Check keys in that normalized form."""
+    errors: list[str] = []
+    spellings: dict[str, list[str]] = {}
+    for key in config:
+        spellings.setdefault(str(key).replace("-", "_"), []).append(str(key))
+    for normalized, keys in sorted(spellings.items()):
+        if len(keys) > 1:
+            errors.append(
+                f"{' and '.join(sorted(keys))} set the same parameter ({normalized}):"
+                " keep only one spelling"
+            )
+    callables = sorted(
+        k for k in config if str(k).replace("-", "_") in _THUB_CALLABLE_KEYS and config[k]
+    )
+    if callables:
+        # training-hub imports these as dotted module paths inside the training pod, which
+        # holds storage and MLflow credentials — arbitrary code, so not accepted from a request.
+        errors.append(
+            f"{', '.join(callables)} cannot be set on a job: training-hub would import"
+            " arbitrary code. Use reward_type (math or tool_call) for lora_grpo/grpo instead."
+        )
+    return errors
+
+
+def _grpo_config_errors(config: dict[str, Any], algorithm: str) -> list[str]:
+    """Config checks for lora_grpo/grpo that need no dataset read."""
+    errors: list[str] = []
+    lora_knobs = sorted(k for k in _LORA_TUNABLE_FIELDS if config.get(k) is not None)
+    if algorithm == "grpo" and lora_knobs:
+        errors.append(
+            f"{', '.join(lora_knobs)} cannot be set for grpo: it trains all model weights."
+            " Use algorithm lora_grpo to train a LoRA adapter."
+        )
+    backend = str(config.get("backend") or "").strip().lower()
+    if backend and backend != "verl":
+        # The adapter/checkpoint export reads verl's checkpoints/global_step_*/actor/lora_adapter
+        # layout; any other backend would finish training and then fail to upload an adapter.
+        errors.append(
+            f"backend {backend!r} is not supported for {algorithm}: only the verl"
+            " backend is available (remove `backend` or set it to 'verl')"
+        )
+    if algorithm == "lora_grpo" and str(config.get("training_job_id") or "").strip():
+        # The adapter's base would be the parent model merged inside the training pod, which
+        # no later eval job can load.
+        errors.append(
+            "training_job_id is not supported for lora_grpo yet: the adapter's base would be"
+            " the parent model as merged inside the training pod, which eval cannot load."
+            " Start lora_grpo from a Hugging Face model (model_name_or_path) instead."
+        )
     return errors
 
 
@@ -435,28 +468,11 @@ async def _training_shape_violations(
                 " options_column/tokens_column for those tasks) to the dataset's columns —"
                 " a classification SDG dataset uses label_column='category'."
             ]
-    elif algorithm in _GRPO_ALGORITHMS and config.get("reward_type") == "tool_call":
-        if "messages" not in first and not _GRPO_TOOL_CALL_FIELDS.issubset(first):
-            return [
-                f"training data: {algorithm} with reward_type='tool_call' needs tool-call traces —"
-                f" either {sorted(_GRPO_TOOL_CALL_FIELDS)} or multi-turn `messages` — but the"
-                f" dataset has {columns}."
-            ]
     elif algorithm in _GRPO_ALGORITHMS:
-        q_col = config.get("text_column")
-        a_col = config.get("label_column")
-        has_q = q_col in first if q_col else any(c in first for c in _GRPO_QUESTION_COLUMNS)
-        has_a = a_col in first if a_col else any(c in first for c in _GRPO_ANSWER_COLUMNS)
-        if not (has_q and has_a):
-            q_want = q_col or ", ".join(_GRPO_QUESTION_COLUMNS)
-            a_want = a_col or ", ".join(_GRPO_ANSWER_COLUMNS)
-            return [
-                f"training data: {algorithm} needs a prompt column ({q_want})"
-                f" and a reference-answer column ({a_want}),"
-                f" but the dataset has {columns}. Set text_column/label_column to the"
-                " dataset's prompt and answer columns — GRPO scores rollouts against the"
-                " answer, so chat `messages` data alone is not enough."
-            ]
+        column_errors = _grpo_column_errors(config, algorithm, first)
+        if column_errors:
+            return column_errors
+        return await _grpo_row_count_violations(config, algorithm, mlflow, data_run, paths, records)
     elif algorithm in _SFT_MESSAGES_ALGORITHMS and "messages" not in first:
         return [
             f"training data: algorithm '{algorithm}' needs SFT `messages` data, but the"
@@ -464,6 +480,94 @@ async def _training_shape_violations(
             " an sft_chat schema_transform processor."
         ]
     return []
+
+
+def _grpo_column_errors(config: dict[str, Any], algorithm: str, first: dict[str, Any]) -> list[str]:
+    """The columns the chosen reward reads, checked on the dataset's first row."""
+    columns = sorted(first.keys())
+    if config.get("reward_type") == "tool_call":
+        if "messages" not in first and not _GRPO_TOOL_CALL_FIELDS.issubset(first):
+            return [
+                f"training data: {algorithm} with reward_type='tool_call' needs tool-call traces —"
+                f" either {sorted(_GRPO_TOOL_CALL_FIELDS)} or multi-turn `messages` — but the"
+                f" dataset has {columns}."
+            ]
+        return []
+    q_col = config.get("text_column")
+    a_col = config.get("label_column")
+    has_q = q_col in first if q_col else any(c in first for c in _GRPO_QUESTION_COLUMNS)
+    has_a = a_col in first if a_col else any(c in first for c in _GRPO_ANSWER_COLUMNS)
+    if has_q and has_a:
+        return []
+    q_want = q_col or ", ".join(_GRPO_QUESTION_COLUMNS)
+    a_want = a_col or ", ".join(_GRPO_ANSWER_COLUMNS)
+    return [
+        f"training data: {algorithm} needs a prompt column ({q_want})"
+        f" and a reference-answer column ({a_want}),"
+        f" but the dataset has {columns}. Set text_column/label_column to the"
+        " dataset's prompt and answer columns — GRPO scores rollouts against the"
+        " answer, so chat `messages` data alone is not enough."
+    ]
+
+
+# training-hub's defaults when n_train / prompt_batch_size are unset.
+_GRPO_DEFAULT_N_TRAIN = 5000
+
+
+def _grpo_prompt_batch_size(config: dict[str, Any]) -> int:
+    return int(config.get("prompt_batch_size") or 100)
+
+
+async def _grpo_row_count_violations(
+    config: dict[str, Any],
+    algorithm: str,
+    mlflow: Any,
+    data_run: str,
+    paths: list[str],
+    records: list[dict[str, Any]],
+) -> list[str]:
+    """training-hub trains on the first n_train rows, and verl computes steps per epoch as
+    rows // prompt_batch_size, so fewer than one batch of training rows raises
+    ZeroDivisionError after the GPUs are allocated and the model is loaded. Reads further
+    data files only until one full batch of rows is seen."""
+    from amortized.api.datasets import _parse_records
+
+    batch = _grpo_prompt_batch_size(config)
+    n_train = int(config.get("n_train") or _GRPO_DEFAULT_N_TRAIN)
+    rows = len(records)
+    try:
+        for path in paths[1:]:
+            if rows >= batch:
+                break
+            rows += len(_parse_records(path, await mlflow.get_artifact(data_run, path)))
+    except Exception:
+        logger.warning("shape check: cannot count rows of %s", data_run[:8], exc_info=True)
+        return []
+    usable = min(rows, n_train)
+    if usable >= batch:
+        return []
+    limit = f"n_train is {n_train}" if n_train < rows else f"the dataset has only {rows} rows"
+    return [
+        f"training data: {algorithm} takes prompt_batch_size ({batch}) prompts per step, but"
+        f" {limit}, so there is not one full batch and training would fail. Lower"
+        f" prompt_batch_size to at most {usable} (keeping prompt_batch_size x group_size"
+        " divisible by 4 x nproc_per_node)."
+    ]
+
+
+def _grpo_n_train_warning(config: dict[str, Any], record_count: int | None) -> list[str]:
+    """n_train above the dataset size is not an error (training uses every row), but an
+    explicit value that large suggests the user expected more data."""
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    n_train = config.get("n_train")
+    if algorithm not in _GRPO_ALGORITHMS or n_train is None or record_count is None:
+        return []
+    if n_train <= record_count:
+        return []
+    return [
+        f"n_train ({n_train}) is larger than the dataset ({record_count} rows): training uses"
+        f" all {record_count} rows."
+    ]
 
 
 async def _validate_model_source(
@@ -1511,6 +1615,7 @@ async def validate_training_job(
 
     model_checks = await check_models_or_raise(JobType.training.value, config)
     record_count = await _dataset_record_count(data_run)
+    model_warnings += _grpo_n_train_warning(config, record_count)
 
     return ValidatedJobConfig(
         job_type=JobType.training,

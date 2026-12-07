@@ -147,12 +147,18 @@ class TestGRPOBuild:
         assert parsed["n_gpus"] == 2
         # The persisted config keeps the real source so clones re-download the dataset.
         assert result.resolved_config["data_path"] == "/amortized/work/data/generated_data"
-        # Exported like lora_sft: only the last verl adapter dir becomes model/.
-        assert result.post_commands == [
+        # Exported like lora_sft: only the last verl adapter dir becomes model/, after its
+        # adapter_config.json is given the base model.
+        [post] = result.post_commands
+        assert post.startswith(
             "ADAPTER=$(ls -d /amortized/work/output/checkpoints/global_step_*/actor/lora_adapter"
-            ' | sort -V | tail -1) && test -n "$ADAPTER"'
+            ' | sort -V | tail -1) && test -n "$ADAPTER" && python3 -c '
+        )
+        assert post.endswith(
+            ' "$ADAPTER" m && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
             ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a model'
-        ]
+        )
+        assert files["strip_vision_lora.py"] == (ASSETS / "strip_vision_lora.py").read_text()
 
     @pytest.mark.asyncio
     async def test_last_adapter_selected_in_shell(self, tmp_path: Path) -> None:
@@ -168,9 +174,38 @@ class TestGRPOBuild:
             "output_dir": str(tmp_path),
         }
         result = await training_builder.build({"id": "g3", "type": "training"}, config, {})
-        script = result.post_commands[0].split(" && mlflow")[0] + ' && echo "$ADAPTER"'
+        script = result.post_commands[0].split(" && python3")[0] + ' && echo "$ADAPTER"'
         out = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=True)
         assert out.stdout.strip().endswith("global_step_10/actor/lora_adapter")
+
+    @pytest.mark.asyncio
+    async def test_export_records_base_model(self, tmp_path: Path) -> None:
+        import subprocess
+
+        adapter = tmp_path / "checkpoints" / "global_step_4" / "actor" / "lora_adapter"
+        adapter.mkdir(parents=True)
+        # verl's export: peft.LoraConfig(...).to_dict() never sets the base model.
+        (adapter / "adapter_config.json").write_text(
+            json.dumps({"base_model_name_or_path": None, "r": 32, "peft_type": "LORA"})
+        )
+        config = {
+            "algorithm": "lora_grpo",
+            "model_name_or_path": "Qwen/Qwen3.5-2B",
+            "data_path": "org/ds",
+            "output_dir": str(tmp_path),
+        }
+        result = await training_builder.build({"id": "g5", "type": "training"}, config, {})
+        script = result.post_commands[0].split(" && python3 /amortized/strip_vision_lora.py")[0]
+        subprocess.run(["sh", "-c", script], check=True)
+
+        saved = json.loads((adapter / "adapter_config.json").read_text())
+        assert saved == {"base_model_name_or_path": "Qwen/Qwen3.5-2B", "r": 32, "peft_type": "LORA"}
+        assert _asset(ASSETS / "merge_lora.py")._base_model_id(str(adapter)) == "Qwen/Qwen3.5-2B"
+
+    def test_merge_lora_rejects_null_base(self, tmp_path: Path) -> None:
+        (tmp_path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": None}))
+        with pytest.raises(SystemExit, match="no base_model_name_or_path"):
+            _asset(ASSETS / "merge_lora.py")._base_model_id(str(tmp_path))
 
     @pytest.mark.asyncio
     async def test_math_hf_dataset_id_is_converted(self) -> None:
@@ -268,21 +303,31 @@ class TestPrepareGRPOData:
 class TestGRPOApiChecks:
     @staticmethod
     async def _violations(
-        monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], config: dict[str, Any]
+        monkeypatch: pytest.MonkeyPatch,
+        row: dict[str, Any],
+        config: dict[str, Any],
+        file_rows: tuple[int, ...] = (100,),
+        read: list[str] | None = None,
     ) -> list[str]:
+        """The dataset is ``len(file_rows)`` data files holding copies of ``row``; the
+        default is one file with a full batch at the default prompt_batch_size."""
         from amortized.api import datasets as datasets_api
         from amortized.api import jobs as jobs_api
 
+        files = {f"batch_{i:05d}.jsonl": n for i, n in enumerate(file_rows)}
+
         async def _find(_client: object, _run: object) -> list[str]:
-            return ["data.jsonl"]
+            return list(files)
 
         class _Client:
-            async def get_artifact(self, _run: object, _path: object) -> bytes:
-                return b""
+            async def get_artifact(self, _run: object, path: str) -> bytes:
+                if read is not None:
+                    read.append(path)
+                return path.encode()
 
         monkeypatch.setattr(datasets_api, "_mlflow_client", lambda: _Client())
         monkeypatch.setattr(datasets_api, "_find_dataset_artifacts", _find)
-        monkeypatch.setattr(datasets_api, "_parse_records", lambda _p, _b: [row])
+        monkeypatch.setattr(datasets_api, "_parse_records", lambda p, _b: [row] * files[p])
         return await jobs_api._training_shape_violations(
             {"data_run_id": "r" * 32, "algorithm": "lora_grpo", **config}, "", None
         )
@@ -308,6 +353,78 @@ class TestGRPOApiChecks:
         assert errors and "tool-call traces" in errors[0]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("reward_type", ["math", "tool_call"])
+    async def test_dataset_smaller_than_one_batch_rejected(
+        self, monkeypatch: pytest.MonkeyPatch, reward_type: str
+    ) -> None:
+        row = (
+            {"question": "q", "tools": [], "target_tool_name": "f", "target_arguments": {}}
+            if reward_type == "tool_call"
+            else {"question": "q", "answer": "a"}
+        )
+        cfg = {"reward_type": reward_type, "prompt_batch_size": 64}
+        errors = await self._violations(monkeypatch, row, cfg, file_rows=(63,))
+        assert errors and "prompt_batch_size (64)" in errors[0] and "only 63 rows" in errors[0]
+        assert not await self._violations(monkeypatch, row, cfg, file_rows=(64,))
+        # Unset prompt_batch_size means training-hub's default of 100.
+        errors = await self._violations(monkeypatch, row, {"reward_type": reward_type}, (99,))
+        assert errors and "prompt_batch_size (100)" in errors[0]
+
+    @pytest.mark.asyncio
+    async def test_row_count_reads_files_until_one_batch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        row = {"question": "q", "answer": "a"}
+        cfg = {"prompt_batch_size": 64}
+        read: list[str] = []
+        # SDG datasets are several batch files: 40 + 30 rows already make a full batch.
+        assert not await self._violations(monkeypatch, row, cfg, (40, 30, 10), read)
+        assert read == ["batch_00000.jsonl", "batch_00001.jsonl"]
+        errors = await self._violations(monkeypatch, row, cfg, (20, 20, 20))
+        assert errors and "only 60 rows" in errors[0]
+
+    @pytest.mark.asyncio
+    async def test_n_train_smaller_than_one_batch_rejected(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # training-hub trains on min(rows, n_train), so a small n_train fails like a small dataset.
+        row = {"question": "q", "answer": "a"}
+        cfg = {"prompt_batch_size": 64, "n_train": 50}
+        errors = await self._violations(monkeypatch, row, cfg, file_rows=(300,))
+        assert errors and "n_train is 50" in errors[0] and "at most 50" in errors[0]
+        cfg["n_train"] = 64
+        assert not await self._violations(monkeypatch, row, cfg, file_rows=(300,))
+
+    def test_n_train_must_be_positive_integer(self) -> None:
+        assert _grpo(n_train=300).n_train == 300
+        for bad in (0, "many"):
+            with pytest.raises(ValidationError):
+                _grpo(n_train=bad)
+
+    @pytest.mark.parametrize(
+        ("config", "record_count", "warned"),
+        [
+            ({"algorithm": "lora_grpo", "n_train": 500}, 300, True),
+            ({"algorithm": "lora_grpo", "n_train": 300}, 300, False),
+            # Unset n_train (training-hub's 5000 default) never warns.
+            ({"algorithm": "lora_grpo"}, 300, False),
+            ({"algorithm": "lora_grpo", "n_train": 500}, None, False),
+            ({"algorithm": "lora_sft", "n_train": 500}, 300, False),
+        ],
+    )
+    def test_n_train_above_dataset_size_warns(
+        self, config: dict[str, Any], record_count: int | None, warned: bool
+    ) -> None:
+        from amortized.api import jobs as jobs_api
+
+        warnings = jobs_api._grpo_n_train_warning(config, record_count)
+        assert bool(warnings) is warned
+        if warned:
+            assert warnings == [
+                "n_train (500) is larger than the dataset (300 rows): training uses all 300 rows."
+            ]
+
+    @pytest.mark.asyncio
     async def test_callable_params_rejected(self) -> None:
         from amortized.api import jobs as jobs_api
 
@@ -320,6 +437,26 @@ class TestGRPOApiChecks:
         assert any("reward_fn" in e and "arbitrary code" in e for e in errors)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("key", ["reward-fn", "rollout-fn", "iteration-callback"])
+    async def test_hyphenated_callable_params_rejected(self, key: str) -> None:
+        from amortized.api import jobs as jobs_api
+
+        # training-hub maps `reward-fn` to --reward-fn, so it must not bypass the check.
+        payload = {"algorithm": "lora_grpo", "model_name_or_path": "m", key: "os.system"}
+        config = TrainingJobRequest(config_json=json.dumps(payload)).model_dump()
+        assert config[key] == "os.system"
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert any(key in e and "arbitrary code" in e for e in errors)
+
+    @pytest.mark.asyncio
+    async def test_same_key_spelled_twice_rejected(self) -> None:
+        from amortized.api import jobs as jobs_api
+
+        config = {"algorithm": "lora_grpo", "group_size": 8, "group-size": 4}
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert any("group-size and group_size set the same parameter" in e for e in errors)
+
+    @pytest.mark.asyncio
     async def test_non_verl_backend_rejected(self) -> None:
         from amortized.api import jobs as jobs_api
 
@@ -330,6 +467,18 @@ class TestGRPOApiChecks:
         config["backend"] = "verl"
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
         assert not any("backend" in e for e in errors)
+
+    @pytest.mark.asyncio
+    async def test_lora_grpo_from_training_parent_rejected(self) -> None:
+        from amortized.api import jobs as jobs_api
+
+        config = {"algorithm": "lora_grpo", "training_job_id": "parent-job"}
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert any("training_job_id is not supported for lora_grpo" in e for e in errors)
+
+        config["algorithm"] = "grpo"
+        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+        assert not any("training_job_id" in e for e in errors)
 
 
 # The math demo config (Qwen3.5-2B on MATH-500): no SDG job or upload needed.
@@ -494,6 +643,12 @@ class TestGRPOLanguageModelOnly:
         class Qwen35Config:
             text_config = Qwen35TextConfig()
 
+        class Qwen35MoeTextConfig:
+            pass
+
+        class Qwen35MoeConfig:
+            text_config = Qwen35MoeTextConfig()
+
         class Gemma3Config:
             text_config = Qwen35TextConfig()
 
@@ -503,15 +658,27 @@ class TestGRPOLanguageModelOnly:
         def causal(name: str) -> type:
             return type(name, (), {})
 
+        # Mirrors transformers 5.x (the training image's 5.10.4): the top-level Qwen3.5 configs
+        # are in BOTH mappings, the causal-LM one resolving to the text-only ForCausalLM.
+        # Gemma3 stays causal-only here to exercise the dual-registration branch.
         mapping = {
             LlamaConfig: causal("LlamaForCausalLM"),
             Qwen35TextConfig: causal("Qwen3_5ForCausalLM"),
+            Qwen35Config: causal("Qwen3_5ForCausalLM"),
+            Qwen35MoeTextConfig: causal("Qwen3_5MoeForCausalLM"),
+            Qwen35MoeConfig: causal("Qwen3_5MoeForCausalLM"),
             Gemma3Config: causal("Gemma3ForConditionalGeneration"),
         }
-        image_text = {Qwen3VLConfig: causal("Qwen3VLForConditionalGeneration")}
+        image_text = {
+            Qwen3VLConfig: causal("Qwen3VLForConditionalGeneration"),
+            Qwen35Config: causal("Qwen3_5ForConditionalGeneration"),
+            Qwen35MoeConfig: causal("Qwen3_5MoeForConditionalGeneration"),
+        }
         configs = {
             "llama": LlamaConfig(),
             "qwen3.5": Qwen35Config(),
+            "qwen3.5-moe": Qwen35MoeConfig(),
+            "qwen3.5-text": Qwen35TextConfig(),
             "gemma3": Gemma3Config(),
             "qwen3-vl": Qwen3VLConfig(),
         }
@@ -538,7 +705,7 @@ class TestGRPOLanguageModelOnly:
         _asset(ASSETS / "grpo_language_model_only.py").patch(str(src), str(dst))
         return dict(yaml.safe_load(dst.read_text()))
 
-    @pytest.mark.parametrize("model", ["qwen3.5", "gemma3", "qwen3-vl"])
+    @pytest.mark.parametrize("model", ["qwen3.5", "qwen3.5-moe", "gemma3", "qwen3-vl"])
     def test_multimodal_gets_flag(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
     ) -> None:
@@ -546,8 +713,11 @@ class TestGRPOLanguageModelOnly:
         assert patched["language_model_only"] is True
         assert patched["reward_type"] == "math"
 
-    def test_text_model_unchanged(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        assert "language_model_only" not in self._patched(tmp_path, monkeypatch, "llama")
+    @pytest.mark.parametrize("model", ["llama", "qwen3.5-text"])
+    def test_text_model_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: str
+    ) -> None:
+        assert "language_model_only" not in self._patched(tmp_path, monkeypatch, model)
 
     def test_explicit_value_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         patched = self._patched(tmp_path, monkeypatch, "qwen3.5", language_model_only=False)
@@ -570,3 +740,169 @@ class TestGRPOLanguageModelOnly:
         result = await training_builder.build({"id": "l2", "type": "training"}, config, files)
         assert "grpo_language_model_only.py" not in files
         assert result.command[-1] == "/amortized/config.yaml"
+
+
+def _write_adapter(path: Path, tensors: dict[str, bytes], target_modules: list[str]) -> None:
+    """Write a minimal PEFT adapter dir: BF16 tensors of shape [len/2] plus adapter_config."""
+    import struct
+
+    header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    for key, raw in tensors.items():
+        header[key] = {
+            "dtype": "BF16",
+            "shape": [len(raw) // 2],
+            "data_offsets": [offset, offset + len(raw)],
+        }
+        offset += len(raw)
+    encoded = json.dumps(header).encode()
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "adapter_model.safetensors").write_bytes(
+        struct.pack("<Q", len(encoded)) + encoded + b"".join(tensors.values())
+    )
+    (path / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "Qwen/Qwen3.5-2B", "target_modules": target_modules})
+    )
+
+
+def _read_adapter(path: Path) -> tuple[dict[str, Any], dict[str, bytes]]:
+    import struct
+
+    raw = (path / "adapter_model.safetensors").read_bytes()
+    (header_len,) = struct.unpack("<Q", raw[:8])
+    header = json.loads(raw[8 : 8 + header_len])
+    data = raw[8 + header_len :]
+    tensors = {
+        k: data[v["data_offsets"][0] : v["data_offsets"][1]]
+        for k, v in header.items()
+        if k != "__metadata__"
+    }
+    return header, tensors
+
+
+_P = "base_model.model.model."
+# Module names of Qwen3.5 loaded as AutoModelForCausalLM (flat text model, no model.visual).
+_TEXT_MODULES = {
+    "",
+    "model",
+    "model.layers.0.linear_attn.in_proj_qkv",
+    "model.layers.3.self_attn.q_proj",
+    "lm_head",
+}
+# A verl export of Qwen3.5: trained text adapters (composite language_model naming) plus
+# untrained adapters on the vision tower.
+_TEXT = {
+    f"{_P}language_model.layers.0.linear_attn.in_proj_qkv.lora_A.weight": b"\x01\x02" * 4,
+    f"{_P}language_model.layers.0.linear_attn.in_proj_qkv.lora_B.weight": b"\x03\x04" * 2,
+    f"{_P}language_model.layers.3.self_attn.q_proj.lora_A.weight": b"\x05\x06" * 3,
+    f"{_P}language_model.layers.3.self_attn.q_proj.lora_B.weight": b"\x07\x08" * 5,
+}
+_VISION = {
+    f"{_P}visual.blocks.0.attn.proj.lora_A.weight": b"\x09\x0a" * 4,
+    f"{_P}visual.blocks.0.attn.proj.lora_B.weight": b"\x00\x00" * 4,
+    f"{_P}visual.blocks.0.attn.qkv.lora_A.weight": b"\x0b\x0c" * 2,
+    f"{_P}visual.blocks.0.attn.qkv.lora_B.weight": b"\x00\x00" * 6,
+    f"{_P}visual.merger.linear_fc1.lora_A.weight": b"\x0d\x0e" * 2,
+    f"{_P}visual.merger.linear_fc1.lora_B.weight": b"\x00\x00" * 2,
+}
+_ALL_TARGETS = ["in_proj_qkv", "linear_fc1", "proj", "q_proj", "qkv"]
+
+
+class TestStripVisionLora:
+    def _module(self) -> ModuleType:
+        return _asset(ASSETS / "strip_vision_lora.py")
+
+    def _strip(self, adapter: Path, modules: set[str] = _TEXT_MODULES) -> int:
+        result: int = self._module().strip(str(adapter), modules)
+        return result
+
+    def test_drops_untrained_modules_the_text_model_lacks(self, tmp_path: Path) -> None:
+        # Vision tensors first, so every kept tensor's data must move to a new offset.
+        _write_adapter(tmp_path, {**_VISION, **_TEXT}, _ALL_TARGETS)
+
+        assert self._strip(tmp_path) == len(_VISION)
+
+        header, tensors = _read_adapter(tmp_path)
+        assert tensors == _TEXT
+        assert header["__metadata__"] == {"format": "pt"}
+        config = json.loads((tmp_path / "adapter_config.json").read_text())
+        assert config["target_modules"] == ["in_proj_qkv", "q_proj"]
+        assert config["base_model_name_or_path"] == "Qwen/Qwen3.5-2B"
+
+    def test_rewritten_file_keeps_tensor_data_aligned(self, tmp_path: Path) -> None:
+        import struct
+
+        _write_adapter(tmp_path, {**_TEXT, **_VISION}, _ALL_TARGETS)
+        self._strip(tmp_path)
+
+        raw = (tmp_path / "adapter_model.safetensors").read_bytes()
+        (header_len,) = struct.unpack("<Q", raw[:8])
+        assert header_len % 8 == 0
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _TEXT,
+            # A plain text model's export names modules exactly as the loaded model does.
+            {k.replace("model.language_model.", "model."): v for k, v in _TEXT.items()},
+        ],
+    )
+    def test_adapter_matching_the_text_model_untouched(
+        self, tmp_path: Path, text: dict[str, bytes]
+    ) -> None:
+        _write_adapter(tmp_path, text, ["in_proj_qkv", "q_proj"])
+        before = (tmp_path / "adapter_model.safetensors").read_bytes()
+        config_before = (tmp_path / "adapter_config.json").read_text()
+
+        assert self._strip(tmp_path) == 0
+
+        assert (tmp_path / "adapter_model.safetensors").read_bytes() == before
+        assert (tmp_path / "adapter_config.json").read_text() == config_before
+
+    def test_trained_unknown_module_fails_export(self, tmp_path: Path) -> None:
+        trained = {**_VISION, f"{_P}visual.blocks.0.attn.qkv.lora_B.weight": b"\x00\x3f" * 6}
+        _write_adapter(tmp_path, {**_TEXT, **trained}, _ALL_TARGETS)
+        before = (tmp_path / "adapter_model.safetensors").read_bytes()
+
+        with pytest.raises(SystemExit, match="refusing to drop them"):
+            self._strip(tmp_path)
+        assert (tmp_path / "adapter_model.safetensors").read_bytes() == before
+
+    def test_decision_follows_the_model_not_module_names(self, tmp_path: Path) -> None:
+        # No vision-sounding name involved: whatever the text model lacks is dropped, and
+        # a module the text model does have is kept even if it were called "visual".
+        audio = {f"{_P}audio_tower.layers.0.fc1.lora_B.weight": b"\x00\x00" * 2}
+        kept = {f"{_P}visual.lora_B.weight": b"\x01\x01"}
+        _write_adapter(tmp_path, {**_TEXT, **audio, **kept}, ["fc1", "in_proj_qkv", "visual"])
+
+        assert self._strip(tmp_path, _TEXT_MODULES | {"model.visual"}) == 1
+        assert _read_adapter(tmp_path)[1] == {**_TEXT, **kept}
+
+    def test_non_lora_tensor_rejected(self, tmp_path: Path) -> None:
+        _write_adapter(tmp_path, {**_TEXT, f"{_P}embed_tokens.weight": b"\x01\x01"}, [])
+
+        with pytest.raises(SystemExit, match="not lora_A/lora_B"):
+            self._strip(tmp_path)
+
+    def test_main_uses_base_model_from_adapter_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._module()
+        loaded: list[str] = []
+
+        def fake_names(base_id: str) -> set[str]:
+            loaded.append(base_id)
+            return _TEXT_MODULES
+
+        monkeypatch.setattr(module, "text_model_module_names", fake_names)
+        _write_adapter(tmp_path, {**_TEXT, **_VISION}, _ALL_TARGETS)
+
+        assert module.main(str(tmp_path)) == len(_VISION)
+        assert loaded == ["Qwen/Qwen3.5-2B"]
+
+    def test_main_requires_base_model(self, tmp_path: Path) -> None:
+        _write_adapter(tmp_path, _TEXT, [])
+        (tmp_path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": None}))
+
+        with pytest.raises(SystemExit, match="no base_model_name_or_path"):
+            self._module().main(str(tmp_path))

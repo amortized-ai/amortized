@@ -323,9 +323,23 @@ async def build(
         # Export like lora_sft: only the final PEFT adapter at the top of model/, so
         # is_lora_export() + merge_lora.py serve/eval it. verl's checkpoints/ also holds FSDP
         # model/optimizer shards per save, which must not be uploaded.
+        # verl writes adapter_config.json with base_model_name_or_path: null, and merge_lora.py
+        # loads the base from that field, so record the model the adapter was trained on.
         adapters = shlex.quote(output_dir) + "/checkpoints/global_step_*/actor/lora_adapter"
+        set_base = (
+            "import json, sys; p = sys.argv[1] + '/adapter_config.json'; c = json.load(open(p));"
+            " c['base_model_name_or_path'] = sys.argv[2]; json.dump(c, open(p, 'w'), indent=2)"
+        )
+        base_model = str(config.get("model_name_or_path") or "")
+        # verl puts LoRA on every linear layer, including a multimodal checkpoint's vision
+        # tower (e.g. Qwen3.5), which text-only GRPO never trains and text-only merges reject.
+        assets_dir = os.path.join(os.path.dirname(__file__), "assets")
+        with open(os.path.join(assets_dir, "strip_vision_lora.py")) as f:
+            config_files["strip_vision_lora.py"] = f.read()
         post_cmd = (
             f'ADAPTER=$(ls -d {adapters} | sort -V | tail -1) && test -n "$ADAPTER"'
+            f' && python3 -c {shlex.quote(set_base)} "$ADAPTER" {shlex.quote(base_model)}'
+            ' && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
             ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a model'
         )
     elif algorithm == "grpo":

@@ -24,6 +24,10 @@ def is_multimodal(config: Any) -> bool:
         MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING,
     )
 
+    # Checked first: Qwen3.5 (and Qwen3.5-MoE) are also in the causal-LM mapping, resolving
+    # to a text-only ForCausalLM, which the dual-registration check below would reject.
+    if config.__class__ in MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING:
+        return True
     text_config = getattr(config, "text_config", None)
     text_is_causal_lm = text_config is not None and text_config.__class__ in (
         MODEL_FOR_CAUSAL_LM_MAPPING
@@ -32,7 +36,7 @@ def is_multimodal(config: Any) -> bool:
         # Dual-registered VLMs (e.g. Gemma 3) resolve to a ForConditionalGeneration class.
         resolved = MODEL_FOR_CAUSAL_LM_MAPPING[config.__class__]
         return "ForConditionalGeneration" in resolved.__name__ and text_is_causal_lm
-    return text_is_causal_lm or config.__class__ in MODEL_FOR_IMAGE_TEXT_TO_TEXT_MAPPING
+    return text_is_causal_lm
 
 
 def patch(config_in: str, config_out: str) -> bool | None:
