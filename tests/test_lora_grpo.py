@@ -767,7 +767,7 @@ class TestGRPOLanguageModelOnly:
         def causal(name: str) -> type:
             return type(name, (), {})
 
-        # Mirrors transformers 5.x (the training image's 5.17.0): the top-level Qwen3.5 configs
+        # Mirrors transformers 5.x (the training image's 5.18.0): the top-level Qwen3.5 configs
         # are in BOTH mappings, the causal-LM one resolving to the text-only ForCausalLM.
         # Gemma3 stays causal-only here to exercise the dual-registration branch.
         mapping = {
