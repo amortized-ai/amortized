@@ -15,8 +15,6 @@
 # crash at the first sync). It is pinned via a pip constraints file + the cu130 extra index applied
 # to EVERY pip call below (see PIP_CONSTRAINT / PIP_EXTRA_INDEX_URL), so nothing drifts torch.
 #
-# torch 2.14's headers require C++20, so no CUDA extension is compiled here: flash-attn comes
-# prebuilt from the verl wheelhouse, and mamba-ssm / causal-conv1d are left out (see below).
 # Eval serving uses the separate eval image, not this vLLM.
 FROM docker.io/nvidia/cuda:13.0.1-devel-ubuntu24.04 AS builder
 
@@ -49,11 +47,8 @@ ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu130
 RUN pip install --no-cache-dir --ignore-installed --break-system-packages \
     "training-hub[grpo,gepa,embedding]==0.12.1"
 
-# CUDA kernels from training-hub's [cuda] extra, without the extra itself: it pulls mamba-ssm /
-# causal-conv1d, which ship no torch 2.14 wheels and don't build under torch 2.14's required C++20.
-# Only Mamba-hybrid models (Granite 4, Nemotron-H) use them, behind optional imports.
-# flash-attn comes from the verl wheelhouse's cu130 / torch 2.14 index, where verl's [vllm] extra
-# gets it (PyPI has only the sdist). The gate's flash_attn_2_cuda import checks it loads on our torch.
+# CUDA kernels from training-hub's [cuda] extra. flash-attn is prebuilt for torch 2.14 in the verl
+# wheelhouse (PyPI has only the sdist); mamba-ssm / causal-conv1d are built at the end.
 RUN pip install --no-cache-dir --no-deps --break-system-packages \
     --index-url https://verl-project.github.io/verl-wheelhouse/cu130/torch2.14/simple/ "flash-attn==2.8.3" \
     && printf 'flash-attn==2.8.3\n' >> /build/constraints.txt \
@@ -120,6 +115,17 @@ RUN printf 'vllm==0.34.0\nnumpy>=2\n' >> /build/constraints.txt \
 # S3/MinIO support for reading datasets and writing artifacts
 RUN pip install --no-cache-dir --break-system-packages s3fs fsspec mlflow boto3
 
+# Build the CUDA extensions (mamba-ssm, causal-conv1d) from source against the final torch+CUDA ABI
+# (no torch 2.14 wheels). torch 2.14 requires C++20, but mamba-ssm's setup.py hard-codes c++17.
+# --no-deps keeps vLLM's tilelang / apache-tvm-ffi pins.
+RUN pip download --no-deps --no-binary :all: --no-build-isolation -d /tmp/mamba "mamba-ssm==2.3.2.post1" \
+    && tar -xzf /tmp/mamba/mamba_ssm-2.3.2.post1.tar.gz -C /tmp/mamba \
+    && sed -i 's/-std=c++17/-std=c++20/g' /tmp/mamba/mamba_ssm-2.3.2.post1/setup.py \
+    && MAMBA_FORCE_BUILD=TRUE CAUSAL_CONV1D_FORCE_BUILD=TRUE \
+       pip install --no-cache-dir --no-build-isolation --no-deps --no-binary causal-conv1d \
+       --break-system-packages "causal-conv1d==1.7.0" /tmp/mamba/mamba_ssm-2.3.2.post1 \
+    && rm -rf /tmp/mamba
+
 # Verify key versions — hard gate (build fails if any of these are missing,
 # incl. sentence-transformers from the [embedding] extra)
 RUN python3 -c "\
@@ -127,7 +133,7 @@ import transformers, trl, torch, sentence_transformers, training_hub, huggingfac
 import verl.trainer.main_ppo, verl.trainer.ppo.v1, verl.workers.engine_workers, verl.workers.rollout.vllm_rollout; \
 from trl.experimental.ppo import AutoModelForCausalLMWithValueHead; \
 import transformers.modeling_layers; \
-import fla; \
+import fla, mamba_ssm, causal_conv1d_cuda; \
 from transformers import Qwen3_5ForCausalLM; \
 from vllm.model_executor.model_loader.reload import start_reload, finish_reload; \
 import flash_attn_2_cuda; \
