@@ -22,6 +22,12 @@ vi.mock("../api/use-jobs", () => {
 vi.mock("@/features/datasets/api/use-datasets", () => ({ useDatasets: () => ({ data: [] }) }))
 vi.mock("@/features/models/api/use-models", () => ({ useModels: () => ({ data: [] }) }))
 vi.mock("@/lib/use-resolved-config", () => ({ useResolvedConfig: <T,>(config: T) => config }))
+// The real hook links only inside the dashboard with its Evaluations page on (eval-hub-link.test.ts);
+// tests choose its answer, null standing for the page being off.
+const hubUrl = vi.hoisted(() => ({ current: null as string | null }))
+vi.mock("@/lib/eval-hub-link", () => ({
+  useEvalHubUrl: () => (link: unknown) => (link ? hubUrl.current : null),
+}))
 
 const job: Job = {
   id: "eval-1",
@@ -93,5 +99,58 @@ describe("Overview sync error", () => {
       </MemoryRouter>,
     )
     expect(screen.queryByText(syncError)).not.toBeInTheDocument()
+  })
+})
+
+describe("View in Eval Hub", () => {
+  const hubJob: Job = { ...job, execution_owner: "evalhub" }
+  const url = "https://dashboard.example.com/evaluation/amz-alice/results/hub-1"
+
+  it("links a Hub job to the dashboard's Evaluations page", () => {
+    evalResults.current = { ...base, evalhub: { job_id: "hub-1", tenant: "amz-alice" } }
+    hubUrl.current = url
+    try {
+      render(
+        <MemoryRouter>
+          <JobDetailPanel job={hubJob} open onOpenChange={() => {}} />
+        </MemoryRouter>,
+      )
+      const link = screen.getByRole("link", { name: "View in Eval Hub" })
+      expect(link).toHaveAttribute("href", url)
+      expect(link).toHaveAttribute("target", "_blank")
+    } finally {
+      hubUrl.current = null
+      evalResults.current = null
+    }
+  })
+
+  it("has no link when the dashboard's Evaluations page is off", () => {
+    evalResults.current = { ...base, evalhub: { job_id: "hub-1", tenant: "amz-alice" } }
+    try {
+      render(
+        <MemoryRouter>
+          <JobDetailPanel job={hubJob} open onOpenChange={() => {}} />
+        </MemoryRouter>,
+      )
+      expect(screen.queryByRole("link", { name: "View in Eval Hub" })).toBeNull()
+    } finally {
+      evalResults.current = null
+    }
+  })
+
+  it("has no link without a Hub job", () => {
+    evalResults.current = base
+    hubUrl.current = url
+    try {
+      render(
+        <MemoryRouter>
+          <JobDetailPanel job={hubJob} open onOpenChange={() => {}} />
+        </MemoryRouter>,
+      )
+      expect(screen.queryByRole("link", { name: "View in Eval Hub" })).toBeNull()
+    } finally {
+      hubUrl.current = null
+      evalResults.current = null
+    }
   })
 })

@@ -2192,13 +2192,14 @@ async def get_eval_results(
 
     if row.get("execution_owner") == "evalhub":
         from amortized.db.evalhub import EvalHubRepository
-        from amortized.integrations.evalhub.results import present
+        from amortized.integrations.evalhub.results import hub_link, present
 
         execution = await EvalHubRepository(repo).get(job_id)
         return {
             "job_id": job_id,
             "mlflow_run_id": row.get("mlflow_run_id", ""),
             "results": present(execution, row) if execution else None,
+            "evalhub": hub_link(execution) if execution else None,
         }
 
     mlflow_run_id = row.get("mlflow_run_id", "")

@@ -29,6 +29,13 @@ def primary_metric(execution: dict[str, Any], benchmark_id: str) -> str:
     return ""
 
 
+def hub_link(execution: dict[str, Any]) -> dict[str, str] | None:
+    """The Hub job's id and tenant, which address it in the dashboard's Evaluations page."""
+    if not execution.get("remote_id") or not execution.get("tenant"):
+        return None
+    return {"job_id": str(execution["remote_id"]), "tenant": str(execution["tenant"])}
+
+
 def _engine(execution: dict[str, Any]) -> dict[str, Any]:
     """What in Hub's provider record decides a score: the provider, its adapter build and
     the scoring of the selected benchmark. Not timestamps, resource limits or descriptions."""
@@ -281,6 +288,7 @@ async def comparison_groups(repo: Repository, jobs: list[dict[str, Any]]) -> lis
                 "status": job["status"],
                 "created_at": job.get("created_at"),
                 "mlflow_run_id": job.get("mlflow_run_id", ""),
+                "evalhub": hub_link(execution),
                 "scores": results["scores"],
                 "num_samples": results.get("model", {}).get("num_samples"),
                 "topic": config.get("topic", ""),

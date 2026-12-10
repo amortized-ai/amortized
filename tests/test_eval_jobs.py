@@ -725,6 +725,27 @@ class TestEvalResultsEndpoint:
         assert "not an eval job" in response.json()["message"]
 
     @pytest.mark.asyncio
+    async def test_eval_results_link_the_hub_job(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import AsyncMock
+
+        import amortized.db.connection as _db_conn
+        from amortized.db.evalhub import EvalHubRepository
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                """INSERT INTO jobs (id, type, status, config, created_at, execution_owner)
+                   VALUES ('ej-hub', 'eval', 'running', '{}', now(), 'evalhub')"""
+            )
+        execution = {"remote_id": "hub-123", "tenant": "amz-alice", "snapshot": {}, "request": {}}
+        monkeypatch.setattr(EvalHubRepository, "get", AsyncMock(return_value=execution))
+
+        response = await client.get("/api/v1/jobs/ej-hub/eval-results")
+        assert response.status_code == 200
+        assert response.json()["evalhub"] == {"job_id": "hub-123", "tenant": "amz-alice"}
+
+    @pytest.mark.asyncio
     async def test_eval_results_incomplete_job(self, client: httpx.AsyncClient) -> None:
         import amortized.db.connection as _db_conn
 

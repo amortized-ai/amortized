@@ -36,6 +36,7 @@ import { useModels } from "@/features/models/api/use-models"
 import { DeleteEntityDialog } from "@/components/delete-entity-dialog"
 import type { Job } from "@/types/api"
 import { useResolvedConfig } from "@/lib/use-resolved-config"
+import { useEvalHubUrl } from "@/lib/eval-hub-link"
 
 function formatJobError(raw: string): { summary: string; isTruncated: boolean } {
   if (raw.length > 200) {
@@ -67,6 +68,11 @@ export function JobDetailPanel({ job, open, onOpenChange }: JobDetailPanelProps)
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false)
   const [retryDialogOpen, setRetryDialogOpen] = useState(false)
   const { getName, setName } = useEntityNamesStore()
+  // Same query (and cache entry) as the Eval Results tab.
+  const hubDone =
+    job?.execution_owner === "evalhub" && ["succeeded", "failed", "cancelled"].includes(job.status)
+  const { data: hubResults } = useEvalResults(job?.id ?? null, open && hubDone)
+  const evalHubUrl = useEvalHubUrl()(hubResults?.evalhub)
 
   if (!open) return null
 
@@ -136,6 +142,14 @@ export function JobDetailPanel({ job, open, onOpenChange }: JobDetailPanelProps)
                 >
                   <ExternalLink className="mr-1 h-3.5 w-3.5" />
                   View in MLflow
+                </a>
+              </Button>
+            )}
+            {evalHubUrl && (
+              <Button variant="outline" size="sm" asChild>
+                <a href={evalHubUrl} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink className="mr-1 h-3.5 w-3.5" />
+                  View in Eval Hub
                 </a>
               </Button>
             )}

@@ -8,7 +8,7 @@
 //     through the chart's server.extra* hooks);
 //   - the residual K8s objects the gateway applies directly (the namespace, the
 //     openshell client-cert Secret the server mounts, an optional SDG teacher-keys
-//     Secret, a per-user GPU quota).
+//     Secret, a per-user GPU quota and, with Eval Hub, the user's own read access).
 // The per-user OpenShell egress rule (the user's MCP host) is applied by the
 // provisioner via `openshell policy update` (provision.js), not templated here.
 
@@ -240,6 +240,51 @@ function gpuQuota(ns) {
   };
 }
 
+// Read access for the user themselves in their own namespace. Studio reaches Hub and MLflow
+// through the user's server and this gateway, which act with their own service accounts. The
+// RHOAI dashboard's Evaluations page (the Eval Hub UI) calls both with the user's own token,
+// so without these the user's evaluations are invisible there. Read-only, so the page cannot
+// cancel or rerun the server's jobs.
+const OWNER_EVALHUB_VIEW = 'amortized-owner-evalhub-view';
+const OWNER_MLFLOW_VIEW = 'amortized-owner-mlflow-view';
+const MLFLOW_VIEW_CLUSTER_ROLE = 'mlflow-operator-mlflow-view';
+function ownerEvalHubAccess(ns, user) {
+  const subjects = [{ kind: 'User', apiGroup: 'rbac.authorization.k8s.io', name: user }];
+  return [
+    {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'Role',
+      metadata: { name: OWNER_EVALHUB_VIEW, namespace: ns, labels },
+      rules: [
+        // Lists the namespace among the user's projects in the dashboard.
+        { apiGroups: [''], resources: ['namespaces'], resourceNames: [ns], verbs: ['get'] },
+        // The page finds the Hub through the ConfigMap the operator puts in each tenant.
+        { apiGroups: [''], resources: ['configmaps'], resourceNames: ['evalhub-discovery'], verbs: ['get'] },
+        {
+          apiGroups: ['trustyai.opendatahub.io'],
+          resources: ['evaluations', 'collections', 'providers'],
+          verbs: ['get', 'list'],
+        },
+      ],
+    },
+    {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'RoleBinding',
+      metadata: { name: OWNER_EVALHUB_VIEW, namespace: ns, labels },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'Role', name: OWNER_EVALHUB_VIEW },
+      subjects,
+    },
+    // The page's MLflow run tab: the user's MLflow workspace is this namespace.
+    {
+      apiVersion: 'rbac.authorization.k8s.io/v1',
+      kind: 'RoleBinding',
+      metadata: { name: OWNER_MLFLOW_VIEW, namespace: ns, labels },
+      roleRef: { apiGroup: 'rbac.authorization.k8s.io', kind: 'ClusterRole', name: MLFLOW_VIEW_CLUSTER_ROLE },
+      subjects,
+    },
+  ];
+}
+
 // Objects the gateway applies directly, in dependency order (namespace first). The
 // openshell client-cert secret is stamped only when the gateway has the certs mounted.
 function residualObjects(ns, user) {
@@ -248,9 +293,11 @@ function residualObjects(ns, user) {
     mtlsCertsPresent() ? openshellTlsSecret(ns) : null,
     gpuQuota(ns),
     teacherKeysSecret(ns),
+    ...(HUB_ENABLED ? ownerEvalHubAccess(ns, user) : []),
   ].filter(Boolean);
 }
 
 module.exports = {
-  userValues, residualObjects, mortyName, MODEL_KEY_SECRET, HUB_ENABLED, MINIO_ROOT_SECRET,
+  userValues, residualObjects, ownerEvalHubAccess, mortyName, MODEL_KEY_SECRET, HUB_ENABLED,
+  MINIO_ROOT_SECRET,
 };

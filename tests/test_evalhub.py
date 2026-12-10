@@ -601,6 +601,15 @@ def test_fixed_scorers_are_gone_and_duplicate_criteria_are_rejected():
                 rubric=[{"name": "same", "description": "a"}, {"name": "same", "description": "b"}],
                 **definition,
             )
+        with pytest.raises(ValidationError, match="'rubric_average' is reserved"):
+            EvalJobRequest(
+                endpoint={"base_url": "http://model/v1", "model": "m"},
+                rubric=[
+                    {"name": "match", "description": "a"},
+                    {"name": "rubric_average", "description": "b"},
+                ],
+                **definition,
+            )
 
 
 @pytest.mark.asyncio
@@ -663,6 +672,54 @@ async def test_task_counts_samples_the_judge_gave_no_score(tmp_path, monkeypatch
     )
     assert summary["results"]["judge"] == {"num_samples": 2, "num_succeeded": 1, "error_rate": 0.5}
     assert summary["results"]["scores"] == {"quality": 0.8}
+
+
+async def _run_two_criteria(tmp_path, monkeypatch, judged):
+    from amortized.evaluation import generation
+
+    data = tmp_path / "data"
+    data.mkdir()
+    row = {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]}
+    (data / "rows.jsonl").write_text((json.dumps(row) + "\n") * len(judged))
+    monkeypatch.setattr(
+        generation,
+        "eval_endpoint",
+        AsyncMock(return_value=[{"output": "a", "error": ""}] * len(judged)),
+    )
+    monkeypatch.setattr(generation, "score_one", AsyncMock(side_effect=judged))
+    rubric = [{"name": "quality", "description": "q"}, {"name": "tone", "description": "t"}]
+    return (
+        await generation.run(
+            {
+                "eval_data_path": str(data),
+                "output_dir": str(tmp_path / "out"),
+                "endpoints": {"model": {}, "judge": {}},
+                "rubric": rubric,
+            }
+        )
+    )["results"]
+
+
+@pytest.mark.asyncio
+async def test_two_criteria_also_report_their_average(tmp_path, monkeypatch):
+    judged = [{"quality": 8.0, "tone": 4.0}, {"quality": 6.0, "tone": None}]
+    results = await _run_two_criteria(tmp_path, monkeypatch, judged)
+    assert results["scores"] == {"quality": 0.7, "tone": 0.4, "rubric_average": 0.55}
+    assert results["scores_n"]["rubric_average"] == 1
+    meta = results["metric_metadata"]["rubric_average"]
+    assert (meta["direction"], meta["range"], meta["num_samples"], meta["num_invalid"]) == (
+        "higher",
+        [0, 1],
+        1,
+        1,
+    )
+
+
+@pytest.mark.asyncio
+async def test_no_average_over_a_criterion_without_scores(tmp_path, monkeypatch):
+    results = await _run_two_criteria(tmp_path, monkeypatch, [{"quality": 8.0, "tone": None}])
+    assert results["scores"] == {"quality": 0.8, "tone": None}
+    assert "rubric_average" not in results["metric_metadata"]
 
 
 def test_native_eval_fails_when_the_judge_mostly_gave_no_score(tmp_path, monkeypatch):
@@ -1349,6 +1406,33 @@ async def test_comparisons_use_content_and_recipe_not_job_prefixes(monkeypatch):
     assert len(await results.comparison_groups(MagicMock(), [job, other])) == 2
 
 
+def test_hub_link_needs_the_remote_job_and_tenant():
+    from amortized.integrations.evalhub.results import hub_link
+
+    execution = {"remote_id": "hub-123", "tenant": "amz-alice-1a2b3c4d"}
+    assert hub_link(execution) == {"job_id": "hub-123", "tenant": "amz-alice-1a2b3c4d"}
+    assert hub_link({**execution, "remote_id": None}) is None
+    assert hub_link({**execution, "tenant": ""}) is None
+
+
+async def test_compared_hub_runs_link_their_hub_job(monkeypatch):
+    from amortized.integrations.evalhub import results
+
+    execution = {
+        "remote_id": "hub-123",
+        "tenant": "amz-alice-1a2b3c4d",
+        "snapshot": snapshot("completed", metrics={"mae": 3.5}),
+        "request": {},
+        "inputs": {"dataset_identity": "sha256:dataset", "dataset_run_id": "run-a"},
+    }
+    store = MagicMock()
+    store.get = AsyncMock(return_value=execution)
+    monkeypatch.setattr(results, "EvalHubRepository", lambda _: store)
+    job = {"id": "a", "config": TASK, "status": "succeeded", "created_at": "now"}
+    [group] = await results.comparison_groups(MagicMock(), [job])
+    assert group["evals"][0]["evalhub"] == {"job_id": "hub-123", "tenant": "amz-alice-1a2b3c4d"}
+
+
 @pytest.mark.parametrize("status", ["failed", "cancelled", "running"])
 async def test_only_succeeded_hub_runs_are_compared(monkeypatch, status):
     from amortized.integrations.evalhub import results
@@ -1581,6 +1665,30 @@ async def test_prepare_sends_a_provider_endpoint_with_its_own_key_and_the_chosen
     assert payload["model"]["name"] == "frontier"
     secret = api.create_namespaced_secret.call_args.args[1].string_data
     assert secret["api-key"] == "provider-key"
+    # Hub scores the job (the dashboard's evaluation score) by the task's main metric, and only
+    # against a pass threshold; a task evaluation has no pass bar, so it cannot fail.
+    assert payload["benchmarks"][0]["primary_score"] == {"metric": "match"}
+    assert payload["benchmarks"][0]["pass_criteria"] == {"threshold": 0}
+    # Both survive the SDK's request model, which drops fields it does not know.
+    from evalhub.models.api import BenchmarkConfig
+
+    task = {k: v for k, v in payload["benchmarks"][0].items() if k != "test_data_ref"}
+    sent = BenchmarkConfig.model_validate(task).model_dump(exclude_none=True)
+    assert sent["primary_score"]["metric"] == "match"
+    assert sent["pass_criteria"] == {"threshold": 0}
+
+
+def test_task_main_metric_is_accuracy_the_one_criterion_or_the_rubric_average():
+    from amortized.integrations.evalhub.preparation import task_primary_metric
+
+    def criteria(*names):
+        return [{"name": n, "description": "d"} for n in names]
+
+    assert task_primary_metric({"eval_mode": "classification"}) == "accuracy"
+    assert task_primary_metric({"rubric": criteria("match")}) == "match"
+    assert task_primary_metric({"rubric": criteria("match", "tone")}) == "rubric_average"
+    assert task_primary_metric({"rubric": []}) is None
+    assert task_primary_metric({}) is None
 
 
 async def test_https_model_secret_carries_cluster_ca(monkeypatch, tmp_path):
