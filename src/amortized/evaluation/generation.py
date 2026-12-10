@@ -52,6 +52,9 @@ MAX_RETRIES = 3
 # temperature AND max_tokens, in either order, so one adaptation isn't always enough.
 MAX_PARAM_ADAPTATIONS = 2
 SCORE_SCALE = 10  # judge scores each criterion 0..SCORE_SCALE; reported /SCALE
+# A rubric of two or more criteria also reports their plain average, its main metric for Hub
+# (and so the RHOAI dashboard's evaluation score). No criterion may take this name.
+RUBRIC_AVERAGE = "rubric_average"
 # Anthropic Messages API version header (stable); mirrors Data Designer's anthropic adapter.
 ANTHROPIC_VERSION = "2023-06-01"
 
@@ -497,6 +500,14 @@ async def run(config: dict[str, Any]) -> dict[str, Any]:
                 vals = [v for i in scorable if (v := sample_scores[i].get(name)) is not None]
                 scores_n[name] = len(vals)
                 scores_out[name] = round(sum(vals) / len(vals) / SCORE_SCALE, 4) if vals else None
+            # Only over a complete rubric: an average of the criteria that happened to score
+            # would pass for the whole rubric.
+            item_scores = [scores_out[c["name"]] for c in rubric]
+            if len(rubric) >= 2 and all(s is not None for s in item_scores):
+                scores_out[RUBRIC_AVERAGE] = round(
+                    sum(s for s in item_scores if s is not None) / len(item_scores), 4
+                )
+                scores_n[RUBRIC_AVERAGE] = min(scores_n[c["name"]] for c in rubric)
             results["scores"] = scores_out
             results["scores_n"] = scores_n
             results["num_scored"] = len(scorable)
@@ -533,6 +544,17 @@ async def run(config: dict[str, Any]) -> dict[str, Any]:
             "num_samples": results.get("scores_n", {}).get(name, 0),
             "num_invalid": results.get("num_scored", 0) - results.get("scores_n", {}).get(name, 0),
             "scorer_id": "rubric_judge",
+            "scorer_version": "1",
+        }
+    if RUBRIC_AVERAGE in (results.get("scores") or {}):
+        counted = results["scores_n"][RUBRIC_AVERAGE]
+        metadata[RUBRIC_AVERAGE] = {
+            "unit": "fraction",
+            "direction": "higher",
+            "range": [0, 1],
+            "num_samples": counted,
+            "num_invalid": results.get("num_scored", 0) - counted,
+            "scorer_id": "rubric_average",
             "scorer_version": "1",
         }
     with open(output_dir / "results.jsonl", "w", encoding="utf-8") as f:

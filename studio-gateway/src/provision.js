@@ -30,7 +30,8 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const k8s = require('@kubernetes/client-node');
 const {
-  userValues, residualObjects, mortyName, MODEL_KEY_SECRET, HUB_ENABLED, MINIO_ROOT_SECRET,
+  userValues, residualObjects, ownerEvalHubAccess, mortyName, MODEL_KEY_SECRET, HUB_ENABLED,
+  MINIO_ROOT_SECRET,
 } = require('./manifests');
 
 const execFileP = promisify(execFile);
@@ -862,6 +863,15 @@ function ensureUserStack(user) {
       // Checked BEFORE the empty-provider gate so a healthy backend never regresses to needs_key
       // on restart (which would 503 every /api call until a key is re-added).
       if (await serverAvailable(ns)) {
+        // Users provisioned before this access existed get it here; best-effort, since only
+        // the dashboard's Evaluations page needs it.
+        if (HUB_ENABLED) {
+          try {
+            for (const obj of ownerEvalHubAccess(ns, user)) await applyObject(obj);
+          } catch (err) {
+            console.error(`  dashboard access for ${ns} failed (Evaluations page only): ${err.message}`);
+          }
+        }
         if (MORTY_ENABLED && Object.keys(providers).length) {
           await ensureServerKeySecret(ns, providers);
           try {

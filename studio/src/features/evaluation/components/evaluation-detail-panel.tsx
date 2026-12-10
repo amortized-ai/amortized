@@ -6,7 +6,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { X, ClipboardCheck, Briefcase, ArrowRight, Database, Cpu } from "lucide-react"
+import { X, ClipboardCheck, Briefcase, ArrowRight, Database, Cpu, ExternalLink } from "lucide-react"
 import type {
   EvalSemanticConfig,
   EvaluationEntry,
@@ -17,6 +17,7 @@ import { useModels } from "@/features/models/api/use-models"
 import { isRunAverage } from "@/features/jobs/lib/format"
 import type { DatasetRecord } from "@/types/api"
 import { classifierKindLabel } from "@/features/evaluation/lib/classifier-kind"
+import { useEvalHubUrl } from "@/lib/eval-hub-link"
 
 interface EvaluationDetailPanelProps {
   group: EvaluationGroup | null
@@ -53,6 +54,7 @@ export function EvaluationDetailPanel({
       cancelled = true
     }
   }, [runId])
+  const evalHubUrl = useEvalHubUrl()
   if (!group) return null
 
   // Models are listed under registered names but displayed as mdl-* —
@@ -200,21 +202,38 @@ export function EvaluationDetailPanel({
                           </span>
                         )}
                         <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                          {col.runs.map((e) => (
-                            <button
-                              key={e.job_id}
-                              type="button"
-                              data-testid={`eval-job-link-${e.job_id}`}
-                              onClick={() => {
-                                onOpenChange(false)
-                                setTimeout(() => navigate(`/jobs?job=${encodeURIComponent(e.job_id)}`), 200)
-                              }}
-                              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-                            >
-                              <Briefcase className="h-3 w-3" />
-                              <span className="font-mono">{e.job_id.slice(0, 8)}</span>
-                            </button>
-                          ))}
+                          {col.runs.map((e) => {
+                            const hubUrl = evalHubUrl(e.evalhub)
+                            return (
+                              <span key={e.job_id} className="inline-flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  data-testid={`eval-job-link-${e.job_id}`}
+                                  onClick={() => {
+                                    onOpenChange(false)
+                                    setTimeout(() => navigate(`/jobs?job=${encodeURIComponent(e.job_id)}`), 200)
+                                  }}
+                                  className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                                >
+                                  <Briefcase className="h-3 w-3" />
+                                  <span className="font-mono">{e.job_id.slice(0, 8)}</span>
+                                </button>
+                                {hubUrl && (
+                                  <a
+                                    href={hubUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid={`eval-hub-link-${e.job_id}`}
+                                    title="View in Eval Hub"
+                                    className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
+                                  >
+                                    <ExternalLink className="h-3 w-3" />
+                                    Eval Hub
+                                  </a>
+                                )}
+                              </span>
+                            )
+                          })}
                         </div>
                         {(() => {
                           const diff = differingConfigFields(modelColumns, col.model)

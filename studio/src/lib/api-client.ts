@@ -281,14 +281,25 @@ export interface EvalResults {
   base?: EvalModelMetrics
   tuned?: EvalModelMetrics
   judge?: EvalJudgeMetrics
+  // Jobs run by Eval Hub: where the job is in the dashboard's Evaluations page.
+  evalhub?: EvalHubLink | null
+}
+
+/** A Hub job's id and tenant (the user's namespace). */
+export interface EvalHubLink {
+  job_id: string
+  tenant: string
 }
 
 export async function getEvalResults(id: string): Promise<EvalResults | null> {
   logger.debug("getEvalResults", { id })
-  const resp = await get<{ job_id: string; results: EvalResults | null; message?: string }>(
-    `/api/v1/jobs/${id}/eval-results`,
-  )
-  return resp.results
+  const resp = await get<{
+    job_id: string
+    results: EvalResults | null
+    message?: string
+    evalhub?: EvalHubLink | null
+  }>(`/api/v1/jobs/${id}/eval-results`)
+  return resp.results ? { ...resp.results, evalhub: resp.evalhub ?? null } : null
 }
 
 // --- Evaluations (cross-model comparison groups) ---
@@ -306,6 +317,7 @@ export interface EvaluationEntry {
   status: string
   created_at: string | null
   mlflow_run_id: string
+  evalhub?: EvalHubLink | null
   scores: Record<string, number>
   num_samples: number | null
   topic: string
