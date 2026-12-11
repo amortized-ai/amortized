@@ -189,6 +189,23 @@ Determine it BEFORE the dataset and metrics steps:
   id that isn't a classifier comparison's base, a provider model, an external
   endpoint). This is the default rubric/judge flow described in Steps 1–5. Leave
   `eval_mode` at its default.
+- **GRPO models** — a training job whose `algorithm` is `grpo`/`lora_grpo`. A
+  benchmark works for any GRPO model; the limits below are for **task-dataset** evals.
+  Read `config.reward_type`:
+  - `tool_call`: **no task-dataset eval yet.** It sends no tools and judges free text,
+    so it can't measure tool calling: don't run one, and tell the user that reason in
+    one sentence. If benchmarks are available, offer one instead and say it checks
+    general ability (the catalog has no tool-calling benchmark), not tool calling;
+    otherwise tell the user eval isn't available for tool-call models yet and go to
+    Step 6.
+  - `math` (or unset): a math benchmark (e.g. GSM8K) or a task-dataset eval on a held-out
+    set. **Without Eval Hub** (`list_evaluation_providers` returned `enabled: false`), no
+    benchmark is offered and the task-dataset eval reads only the `messages` column, but
+    GRPO math data holds question and answer columns. That covers a split or sibling
+    hold-out of its training data and a fresh set from the Step 1 hand-back (it clones the
+    training recipe), so none of those can be evaluated. The only option is an eval dataset
+    the user provides with a `messages` column. If there is none, tell the user that reason
+    in one sentence and go to Step 6.
 
 Do NOT ask the user which kind — infer it from the model. Everything below is the
 generative flow unless a **classification path** note says otherwise.
@@ -244,6 +261,8 @@ you may still offer the listed sets, but note they are not verified
 same-task.)
 
 **Otherwise, use the training dataset as the trail to a held-out set.**
+(GRPO model without Eval Hub: skip this trail and the hand-back below — both yield
+question/answer data with no `messages` column; see Step 0.5.)
 Call `get_job` on the training job, read its `data_run_id` (a dataset
 run) or parent SDG job, then find the natural hold-out:
 

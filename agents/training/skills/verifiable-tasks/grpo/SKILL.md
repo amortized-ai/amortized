@@ -261,16 +261,32 @@ offer OSFT on reference responses instead.
 
 The reward during training is not a test score: measuring the model needs prompts it never
 trained on. Accept the workflow's "Hold out a portion first" option (`split_dataset` before
-training, train on the complement) or use a separate eval set — uploaded for `tool_call`
-(SDG can't generate tool-call data yet), or an SDG run for `math` — and keep the held-out
-run ID. The generative eval reads a `messages` column by default; a held-out set with only
-the GRPO fields (`question`, `tools`, `target_*`) needs its columns mapped in the eval.
+training, train on the complement) and keep the held-out run ID. What can be evaluated depends
+on the reward:
+- **`math`:** a math benchmark (e.g. GSM8K) or a task-dataset eval on the held-out set.
+  Without Eval Hub, benchmarks aren't available and the task-dataset eval reads only a chat
+  `messages` column, while GRPO math data (the held-out split included) holds a question
+  column and an answer column. The eval then needs a dataset the user provides with a
+  `messages` column.
+- **`tool_call`:** no tool-calling eval yet: the dataset eval doesn't give the model the
+  tools or score its call the way the `tool_call` reward does, and no tool-calling
+  benchmark is available. A general benchmark (when benchmarks are available) can still
+  check the model didn't regress. The held-out set is kept for when tool-call eval is
+  available.
 
 ## After training — recommend evaluation in the handoff
 
 Once training succeeds, finish with the workflow's single `signal_subagent_completion`
-call — do NOT offer evaluation yourself. In the summary, recommend a generative eval of
-the trained model (its `training_job_id`) against the base model on the same held-out set,
-and name the held-out run ID and its columns. `lora_grpo` exports a LoRA adapter, which the
-eval merges into the base model; `grpo` exports full merged weights. Both are registered in
-MLflow's model registry.
+call — do NOT offer evaluation (or any next step) yourself; the orchestrator presents the
+options. Put the recommendation in the completion summary:
+- **`math`:** recommend evaluating the trained model (its `training_job_id`) against the
+  base model on the same math benchmark (e.g. GSM8K) or held-out set, and name the held-out
+  run ID. Add in one sentence that without Eval Hub only an eval set with a chat `messages`
+  column can be used, because GRPO data holds question and answer columns.
+- **`tool_call`:** say that tool-calling eval isn't available yet, with the reason in one
+  sentence (the eval doesn't give the model the tools or check its call, so it can't
+  measure what GRPO trained). Add that a general benchmark can still check for
+  regressions, and name the held-out run ID kept for when it is.
+
+`lora_grpo` exports a LoRA adapter, which the eval merges into the base model; `grpo`
+exports full merged weights. Both are registered in MLflow's model registry.

@@ -49,8 +49,13 @@ RUN pip install --no-cache-dir --ignore-installed --break-system-packages \
 
 # CUDA kernels from training-hub's [cuda] extra. flash-attn is prebuilt for torch 2.14 in the verl
 # wheelhouse (PyPI has only the sdist); mamba-ssm / causal-conv1d are built at the end.
-RUN pip install --no-cache-dir --no-deps --break-system-packages \
-    --index-url https://verl-project.github.io/verl-wheelhouse/cu130/torch2.14/simple/ "flash-attn==2.8.3" \
+# The wheel is pinned by URL + sha256: for cp312 / x86_64 the wheelhouse index lists two files with
+# the same name (one built against torch 2.14.0, one against 2.14.1) and "flash-attn==2.8.3"
+# matches both, so this pins the torch 2.14.0 build. echo, not printf: the URL contains "%2B".
+RUN echo 'flash-attn @ https://github.com/verl-project/verl-wheelhouse/releases/download/flash-attention-v2.8.3-py3.12-torch2.14.0-cu130/flash_attn-2.8.3%2Bcute.split.d51a4a1-cp312-cp312-linux_x86_64.whl --hash=sha256:66fce8b6eb907766b2d0ebebd9f425ac37993ba88e3f33360fa7dfee2eb5b020' \
+        > /build/flash-attn-requirements.txt \
+    && pip install --no-cache-dir --no-deps --require-hashes --break-system-packages \
+        -r /build/flash-attn-requirements.txt \
     && printf 'flash-attn==2.8.3\n' >> /build/constraints.txt \
     && pip install --no-cache-dir --break-system-packages einops kernels bitsandbytes liger-kernel
 
@@ -154,6 +159,7 @@ assert transformers.__version__ == '5.18.0', f'expected transformers 5.18.0, got
 assert verl.__version__ == '0.10.0', f'expected verl 0.10.0, got {verl.__version__}'; \
 assert version('trl') == '1.12.0', f'expected trl 1.12.0 (verl imports its value-head models), got {version('trl')}'; \
 assert version('peft') == '0.20.0', f'expected peft 0.20.0 (0.21 breaks verl LoRA sync under FSDP), got {version('peft')}'; \
+assert version('flash-attn') == '2.8.3+cute.split.d51a4a1', f'expected the pinned verl-wheelhouse flash-attn 2.8.3+cute.split.d51a4a1, got {version('flash-attn')}'; \
 assert '+cu13' in torch.__version__, f'expected a cu13 torch build, got {torch.__version__}'; \
 assert version('litellm') != '1.107.0', 'litellm 1.107.0 is compromised (credential stealer + backdoor)'; \
 "

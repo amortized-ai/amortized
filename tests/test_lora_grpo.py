@@ -349,6 +349,7 @@ class TestGRPOApiChecks:
         single = {"question": "q", "tools": [], "target_tool_name": "f", "target_arguments": {}}
         assert not await self._violations(monkeypatch, single, cfg)
         # Multi-turn traces are documented as unsupported, so validation rejects them.
+        # TODO(#TBD-toolcall): flip this once multi-turn tool calling is supported.
         errors = await self._violations(monkeypatch, {"messages": []}, cfg)
         assert errors and "multi-turn `messages`" in errors[0] and "single-turn" in errors[0]
         # A row that has the single-turn fields is accepted even alongside `messages`.
@@ -577,6 +578,7 @@ class TestGRPOApiChecks:
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
         assert not any("backend" in e for e in errors)
 
+    # TODO(#600): remove once lora_grpo from a parent model can be evaluated.
     @pytest.mark.asyncio
     async def test_lora_grpo_from_training_parent_rejected(self) -> None:
         from amortized.api import jobs as jobs_api

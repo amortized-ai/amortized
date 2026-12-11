@@ -7,8 +7,9 @@ is downloaded with ``datasets``.
 
 - ``math``: each row becomes ``problem``/``answer`` (what training-hub's math reward reads),
   taken from the prompt and reference-answer columns.
-- ``tool_call``: rows are copied unchanged — training-hub reads the tool-call trace fields
-  (question/tools/target_tool_name/target_arguments, or multi-turn messages) itself.
+- ``tool_call``: rows are copied unchanged — training-hub reads the single-turn tool-call fields
+  (question/tools/target_tool_name/target_arguments) itself. Multi-turn ``messages`` traces are
+  rejected at validation (api/jobs.py) until they're supported.
 
 Usage: python3 prepare_grpo_data.py <math|tool_call> <data_path> <out.jsonl>
            [question_column] [answer_column]
