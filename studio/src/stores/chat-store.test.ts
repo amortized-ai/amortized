@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
+import { scrollMemory } from "./chat-scroll-memory"
 import { useChatStore, DEFAULT_CONVERSATION_TITLE, type PersistedConversation } from "./chat-store"
 import { useSettingsStore } from "./settings-store"
 
@@ -115,5 +116,106 @@ describe("chat-store — startNewConversation", () => {
     const s = useChatStore.getState()
     expect(s.conversations).toEqual(conversations)
     expect(s.currentConversationId).toBe("conv-a")
+  })
+})
+
+describe("chat-store — scroll memory", () => {
+  function visitedConversation(id: string, scrollTop: number) {
+    const chat = conversation(id, { withMessage: true })
+    scrollMemory.set(id, {
+      scrollTop,
+      atBottom: false,
+      followPending: false,
+      transcriptRevision: 1,
+    })
+    return chat
+  }
+
+  afterEach(() => {
+    scrollMemory.clear()
+    useChatStore.setState({ conversations: [], currentConversationId: null, transcriptRevisions: {} })
+  })
+
+  it("deletes only the removed conversation's scroll entry", () => {
+    const removed = visitedConversation("removed", 100)
+    const remaining = visitedConversation("remaining", 200)
+    useChatStore.setState({
+      conversations: [removed, remaining],
+      currentConversationId: removed.id,
+      transcriptRevisions: { removed: 1, remaining: 1 },
+    })
+
+    useChatStore.getState().deleteConversation(removed.id)
+
+    expect(scrollMemory.has(removed.id)).toBe(false)
+    expect(scrollMemory.get(remaining.id)?.scrollTop).toBe(200)
+    expect(useChatStore.getState().transcriptRevisions).toEqual({ remaining: 1 })
+  })
+
+  it.each([false, true])("evicts removed entries on replacement (keeps existing chat: %s)", (retainChat) => {
+    const removed = visitedConversation("removed", 100)
+    const replacement = retainChat ? visitedConversation("remaining", 200) : conversation("blank")
+    const conversations = retainChat ? [removed, replacement] : [removed]
+    useChatStore.setState({
+      conversations,
+      currentConversationId: removed.id,
+      transcriptRevisions: retainChat ? { removed: 1, remaining: 1 } : { removed: 1 },
+    })
+
+    useChatStore.getState().replaceAllConversations(replacement)
+
+    expect(scrollMemory.has(removed.id)).toBe(false)
+    expect(scrollMemory.get(replacement.id)?.scrollTop).toBe(retainChat ? 200 : undefined)
+    expect(useChatStore.getState().transcriptRevisions).toEqual(retainChat ? { remaining: 1 } : {})
+  })
+
+  it("advances the retained chat's revision when replacement changes its transcript", () => {
+    const chat = visitedConversation("retained", 100)
+    useChatStore.setState({ conversations: [chat], transcriptRevisions: { retained: 1 } })
+
+    useChatStore.getState().replaceAllConversations({ ...chat, messages: [] })
+
+    expect(useChatStore.getState().transcriptRevisions).toEqual({ retained: 2 })
+    expect(scrollMemory.get(chat.id)?.transcriptRevision).toBe(1)
+  })
+})
+
+describe("chat-store — transcript revisions", () => {
+  beforeEach(() => {
+    useChatStore.setState({
+      conversations: [conversation("chat", { withMessage: true })],
+      transcriptRevisions: {},
+    })
+  })
+
+  afterEach(() => {
+    useChatStore.setState({ conversations: [], transcriptRevisions: {} })
+  })
+
+  it("advances for appended messages, edited replies and removed messages", () => {
+    const { addMessage, updateMessage, updateMessageFields, removeMessage } = useChatStore.getState()
+    const revision = () => useChatStore.getState().transcriptRevisions.chat
+    const tool = { name: "list_jobs", result: "queued", collapsed: true }
+    addMessage("chat", { id: "reply", role: "assistant", content: "", timestamp: "" })
+    expect(revision()).toBe(1)
+
+    updateMessage("chat", "reply", "Job status")
+    expect(revision()).toBe(2)
+    updateMessageFields("chat", "reply", { toolResults: [tool] })
+    expect(revision()).toBe(3)
+    updateMessageFields("chat", "reply", { toolResults: [{ ...tool, result: "running" }] })
+    expect(revision()).toBe(4)
+
+    removeMessage("chat", "reply")
+    expect(revision()).toBe(5)
+  })
+
+  it("keeps the revision stable for metadata edits and updates to missing chats or messages", () => {
+    const { updateMessageFields } = useChatStore.getState()
+    updateMessageFields("chat", "chat-m1", { content: "hi", toolResults: [], model: DEFAULT_MODEL })
+    updateMessageFields("chat", "missing", { content: "late reply" })
+    updateMessageFields("deleted", "chat-m1", { content: "late reply" })
+
+    expect(useChatStore.getState().transcriptRevisions).toEqual({})
   })
 })

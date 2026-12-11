@@ -18,6 +18,7 @@ function ChatPanelContent() {
   const navigate = useNavigate()
   const {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,
@@ -69,6 +70,7 @@ function ChatPanelContent() {
       />
       <MessageList
         messages={messages}
+        transcriptRevision={transcriptRevision}
         thinkingStep={thinkingStep}
         isStreaming={isStreaming}
         onOptionSelect={handleOptionSelect}
