@@ -329,7 +329,7 @@ async def _validate_training_data(
     errors += await _gate_data_run_producer(repo, data_run_id, "data_run_id")
     # A data_path is what the worker trains on (it skips data_run_id/parent_job_id then), and
     # it is opaque here, so only an MLflow-backed source is checked.
-    # TODO(#TBD-toolcall): drop this check once SDG can generate tool-call data.
+    # TODO(tool-call-sdg): drop this check once SDG can generate tool-call data.
     tool_call = algorithm in _GRPO_ALGORITHMS and _reward_type(config) == "tool_call"
     if not errors and tool_call and not data_path:
         errors += await _tool_call_sdg_errors(repo, parent_job_id, data_run_id)
@@ -346,7 +346,7 @@ def _reward_type(config: dict[str, Any]) -> str:
     return str(config.get("reward_type") or "math").strip().lower().replace("-", "_")
 
 
-# TODO(#TBD-toolcall): the SDG-source check below (_tool_call_sdg_errors and its split-tracing
+# TODO(tool-call-sdg): the SDG-source check below (_tool_call_sdg_errors and its split-tracing
 # helpers) goes once SDG can generate tool-call data.
 # How many split -> source-dataset hops to follow when tracing a dataset back to its producer.
 _MAX_SPLIT_HOPS = 5
@@ -557,7 +557,7 @@ def _grpo_column_errors(config: dict[str, Any], algorithm: str, first: dict[str,
     if config.get("reward_type") == "tool_call":
         if _GRPO_TOOL_CALL_FIELDS.issubset(first):
             return []
-        if "messages" in first:  # TODO(#TBD-toolcall): reject until multi-turn is supported
+        if "messages" in first:  # TODO(multi-turn): reject until multi-turn is supported
             return [
                 f"training data: {algorithm} with reward_type='tool_call' supports single-turn"
                 f" tool calls only ({sorted(_GRPO_TOOL_CALL_FIELDS)}), but the dataset holds"
@@ -989,7 +989,7 @@ _GRPO_QUESTION_COLUMNS = ("question", "problem", "prompt", "input", "text")
 _GRPO_ANSWER_COLUMNS = ("ground_truth", "answer", "label", "category", "output")
 # training-hub's single-turn tool_call format, the only one supported (multi-turn `messages`
 # traces are rejected, matching the field description and the GRPO skill).
-# TODO(#TBD-toolcall): accept multi-turn `messages` traces once they're supported.
+# TODO(multi-turn): accept multi-turn `messages` traces once they're supported.
 _GRPO_TOOL_CALL_FIELDS = {"question", "tools", "target_tool_name", "target_arguments"}
 
 # training-hub params it resolves by importing a dotted module path (arbitrary code).

@@ -198,14 +198,14 @@ Determine it BEFORE the dataset and metrics steps:
     general ability (the catalog has no tool-calling benchmark), not tool calling;
     otherwise tell the user eval isn't available for tool-call models yet and go to
     Step 6.
-  - `math` (or unset): a math benchmark (e.g. GSM8K) or a task-dataset eval on a held-out
-    set. **Without Eval Hub** (`list_evaluation_providers` returned `enabled: false`), no
-    benchmark is offered and the task-dataset eval reads only the `messages` column, but
-    GRPO math data holds question and answer columns. That covers a split or sibling
-    hold-out of its training data and a fresh set from the Step 1 hand-back (it clones the
-    training recipe), so none of those can be evaluated. The only option is an eval dataset
-    the user provides with a `messages` column. If there is none, tell the user that reason
-    in one sentence and go to Step 6.
+  - `math` (or unset): a math benchmark (e.g. GSM8K) or a task-dataset eval. **Without
+    Eval Hub** (`list_evaluation_providers` returned `enabled: false`), no benchmark is
+    offered and the task-dataset eval reads only the `messages` column, which GRPO math
+    data (question and answer columns) usually lacks. Use an eval set that has `messages`:
+    one the user provides, or a fresh set from the Step 1 hand-back (check its columns
+    before Step 1.5). A split or hold-out of the training data, or any set without
+    `messages`, can't be evaluated; if the user asks for one, give that reason in one
+    sentence.
 
 Do NOT ask the user which kind — infer it from the model. Everything below is the
 generative flow unless a **classification path** note says otherwise.
@@ -261,8 +261,8 @@ you may still offer the listed sets, but note they are not verified
 same-task.)
 
 **Otherwise, use the training dataset as the trail to a held-out set.**
-(GRPO model without Eval Hub: skip this trail and the hand-back below — both yield
-question/answer data with no `messages` column; see Step 0.5.)
+(GRPO model without Eval Hub: skip this trail unless the training data has a `messages`
+column, and use the hand-back below instead; see Step 0.5.)
 Call `get_job` on the training job, read its `data_run_id` (a dataset
 run) or parent SDG job, then find the natural hold-out:
 

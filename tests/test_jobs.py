@@ -865,7 +865,7 @@ async def _succeeded_sdg(client: httpx.AsyncClient, mlflow_run_id: str) -> str:
     return sdg_id
 
 
-# TODO(#TBD-toolcall): remove with the SDG-source check once SDG can generate tool-call data.
+# TODO(tool-call-sdg): remove with the SDG-source check once SDG can generate tool-call data.
 @pytest.mark.usefixtures("mlflow_runs")
 class TestGRPOToolCallSource:
     """No SDG skill generates tool-call data yet, so tool_call training data must be uploaded."""

@@ -349,7 +349,7 @@ class TestGRPOApiChecks:
         single = {"question": "q", "tools": [], "target_tool_name": "f", "target_arguments": {}}
         assert not await self._violations(monkeypatch, single, cfg)
         # Multi-turn traces are documented as unsupported, so validation rejects them.
-        # TODO(#TBD-toolcall): flip this once multi-turn tool calling is supported.
+        # TODO(multi-turn): flip this once multi-turn tool calling is supported.
         errors = await self._violations(monkeypatch, {"messages": []}, cfg)
         assert errors and "multi-turn `messages`" in errors[0] and "single-turn" in errors[0]
         # A row that has the single-turn fields is accepted even alongside `messages`.

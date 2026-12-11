@@ -265,9 +265,9 @@ training, train on the complement) and keep the held-out run ID. What can be eva
 on the reward:
 - **`math`:** a math benchmark (e.g. GSM8K) or a task-dataset eval on the held-out set.
   Without Eval Hub, benchmarks aren't available and the task-dataset eval reads only a chat
-  `messages` column, while GRPO math data (the held-out split included) holds a question
-  column and an answer column. The eval then needs a dataset the user provides with a
-  `messages` column.
+  `messages` column, which GRPO math data (the held-out split included) usually lacks. The
+  eval agent then uses an eval set with `messages`: a fresh one from SDG, or one the user
+  provides.
 - **`tool_call`:** no tool-calling eval yet: the dataset eval doesn't give the model the
   tools or score its call the way the `tool_call` reward does, and no tool-calling
   benchmark is available. A general benchmark (when benchmarks are available) can still
@@ -281,8 +281,9 @@ call — do NOT offer evaluation (or any next step) yourself; the orchestrator p
 options. Put the recommendation in the completion summary:
 - **`math`:** recommend evaluating the trained model (its `training_job_id`) against the
   base model on the same math benchmark (e.g. GSM8K) or held-out set, and name the held-out
-  run ID. Add in one sentence that without Eval Hub only an eval set with a chat `messages`
-  column can be used, because GRPO data holds question and answer columns.
+  run ID. Add in one sentence that without Eval Hub the held-out split can't be used (it has
+  no chat `messages` column), so the eval agent uses a fresh SDG eval set or one the user
+  provides.
 - **`tool_call`:** say that tool-calling eval isn't available yet, with the reason in one
   sentence (the eval doesn't give the model the tools or check its call, so it can't
   measure what GRPO trained). Add that a general benchmark can still check for
