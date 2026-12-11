@@ -202,10 +202,13 @@ Determine it BEFORE the dataset and metrics steps:
     Eval Hub** (`list_evaluation_providers` returned `enabled: false`), no benchmark is
     offered and the task-dataset eval reads only the `messages` column, which GRPO math
     data (question and answer columns) usually lacks. Use an eval set that has `messages`:
-    one the user provides, or a fresh set from the Step 1 hand-back (check its columns
-    before Step 1.5). A split or hold-out of the training data, or any set without
-    `messages`, can't be evaluated; if the user asks for one, give that reason in one
-    sentence.
+    - one the user provides, or
+    - a fresh set from the Step 1 hand-back (check its columns before Step 1.5), only if
+      the training job has no `parent_job_id`. With an SDG parent, SDG clones that recipe
+      and the set comes back without `messages`, so don't offer the hand-back.
+
+    A split or hold-out of the training data, or any set without `messages`, can't be
+    evaluated; if the user asks for one, give that reason in one sentence.
 
 Do NOT ask the user which kind — infer it from the model. Everything below is the
 generative flow unless a **classification path** note says otherwise.
@@ -262,7 +265,7 @@ same-task.)
 
 **Otherwise, use the training dataset as the trail to a held-out set.**
 (GRPO model without Eval Hub: skip this trail unless the training data has a `messages`
-column, and use the hand-back below instead; see Step 0.5.)
+column, and see Step 0.5 for which sets work.)
 Call `get_job` on the training job, read its `data_run_id` (a dataset
 run) or parent SDG job, then find the natural hold-out:
 
@@ -335,7 +338,8 @@ Call `request_orchestrator_help` with:
   eval set the user will evaluate that model on), and where you resume
   (Step 1.5 to confirm how much of the new set to score, then Step 3 metrics
   design, using the new SDG job ID as `parent_job_id`). The orchestrator has
-  no memory of your session, so include it all.
+  no memory of your session, so include it all. For a GRPO model without Eval
+  Hub, add that the set needs a chat `messages` column.
 
 **The eval set must mirror the model's training recipe** (same output/system
 prompt, teacher model, and output format) so the model is scored on the
