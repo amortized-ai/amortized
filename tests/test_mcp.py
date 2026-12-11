@@ -28,3 +28,18 @@ async def test_mcp_does_not_break_health() -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
+
+
+def test_morty_creates_jobs_only_through_confirmation_cards() -> None:
+    """Morty validates (the UI renders a card) and the user's Confirm creates the job, so Studio
+    tracks every job Morty starts. A retry goes through validate_retry_job's card the same way."""
+    from fastapi import FastAPI
+
+    from amortized.api.jobs import router as jobs_router
+    from amortized.mcp.server import create_mcp_server
+
+    jobs_app = FastAPI()
+    jobs_app.include_router(jobs_router)
+    names = {tool.name for tool in create_mcp_server(jobs_app).tools}
+    assert {"validate_eval_job", "validate_retry_job"} <= names
+    assert not names & {"create_sdg_job", "create_training_job", "create_eval_job", "retry_job"}

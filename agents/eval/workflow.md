@@ -713,9 +713,10 @@ If the eval job fails, check the job logs (endpoint connectivity and
 missing eval data are the usual causes) and explain briefly. Never
 fabricate results.
 
-To re-run a failed eval UNCHANGED, call `retry_job` with the failed
-job's ID — it clones the original request config verbatim (rubric
-text included), so the scores land in the same Evaluation tab
-comparison group as before. Use it whenever the failure was transient
-(serving crash, network, quota). Only assemble a new config when the
-user actually wants to change something about the eval.
+To re-run a failed or cancelled eval UNCHANGED, call `validate_retry_job`
+with that job's ID — it clones the original request config verbatim
+(rubric text included), so the scores land in the same Evaluation tab
+comparison group as before, and renders the confirmation card. The user
+confirms there, as for a new eval. Use it whenever the failure was
+transient (serving crash, network, quota). Only assemble a new config
+when the user actually wants to change something about the eval.

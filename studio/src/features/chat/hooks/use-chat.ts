@@ -15,7 +15,7 @@ import type {
   ToolResult,
   OpenCodeResponse,
 } from "../types"
-import { unwrapToolResult, extractValidatedJobConfig, VALIDATE_TO_CREATE_ENDPOINT } from "../utils/parse-tool-result"
+import { unwrapToolResult, extractValidatedJobConfig, confirmEndpoint, VALIDATE_TO_CREATE_ENDPOINT } from "../utils/parse-tool-result"
 
 function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -245,6 +245,7 @@ const UI_TOOLS = new Set([
   "validate_training_job",
   "validate_eval_job",
   "validate_recipe_job",
+  "validate_retry_job",
   "create_job",
   "retry_job",
   "split_dataset",
@@ -361,13 +362,15 @@ function buildProposedAction(toolResults: ToolResult[]): ProposedAction | null {
     const t = toolResults[i]!
     if (!(t.name in VALIDATE_TO_CREATE_ENDPOINT)) continue
     const validated = extractValidatedJobConfig(t.result)
-    if (validated) {
+    const endpoint = validated && confirmEndpoint(t.name, validated)
+    if (validated && endpoint) {
+      const retry = t.name === "validate_retry_job"
       return {
-        action: `Create ${validated.jobType.toUpperCase()} Job`,
-        description: `Submit this ${validated.jobType} job?`,
+        action: `${retry ? "Retry" : "Create"} ${validated.jobType.toUpperCase()} Job`,
+        description: retry ? `Run this ${validated.jobType} job again?` : `Submit this ${validated.jobType} job?`,
         params: validated.config,
         jobType: validated.jobType as "sdg" | "training" | "eval" | "serve",
-        endpoint: VALIDATE_TO_CREATE_ENDPOINT[t.name],
+        endpoint,
         config: validated.config,
         parentJobId: validated.parentJobId,
         recipe: validated.recipe,
@@ -376,6 +379,7 @@ function buildProposedAction(toolResults: ToolResult[]): ProposedAction | null {
         prompts: validated.prompts,
         benchmark: validated.benchmark,
         modelChecks: validated.modelChecks,
+        ...(retry ? { retryOverrides: validated.retryOverrides } : {}),
       }
     }
   }
@@ -1064,12 +1068,15 @@ export function useChat() {
       : [...msgs].reverse().find((m) => m.proposedAction)
     if (!actionMsg?.proposedAction) return
 
-    const { endpoint, config, parentJobId, recipe, jobType } = actionMsg.proposedAction as ProposedAction
+    const { endpoint, config, parentJobId, recipe, jobType, retryOverrides } = actionMsg.proposedAction as ProposedAction
     if (!endpoint) return
 
     let body: Record<string, unknown>
     if (endpoint === "/api/v1/jobs/recipe") {
       body = { recipe, overrides: {}, parent_job_id: parentJobId }
+    } else if (retryOverrides) {
+      // The retry endpoint clones the retried job's config again with the same overrides.
+      body = { ...retryOverrides }
     } else {
       body = { ...config }
       if (parentJobId) body.parent_job_id = parentJobId

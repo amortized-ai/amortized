@@ -312,6 +312,7 @@ _CARDS: frozenset[str] = frozenset(
         "validate_sdg_job",
         "validate_training_job",
         "validate_eval_job",
+        "validate_retry_job",
     }
 )
 # Tools that create async jobs — the subagent must stay alive to handle the

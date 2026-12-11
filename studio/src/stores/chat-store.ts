@@ -23,6 +23,7 @@ export interface PersistedMessage {
     config?: Record<string, unknown>
     parentJobId?: string
     recipe?: string
+    retryOverrides?: Record<string, unknown>
   } | null
   optionCards?: { title: string; description: string; value: string }[]
   selectedOptionValue?: string

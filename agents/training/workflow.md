@@ -200,7 +200,10 @@ Start naturally, using the context to skip already-decided steps.
 **`[RESUMED]` — Returning to a prior session.** The user wants to
 adjust, retry, or iterate on a previous job. Skip requirement gathering
 for parameters already confirmed and focus on what the user wants to
-change. Do NOT restart from Phase 1.
+change. Do NOT restart from Phase 1. To re-run a failed or cancelled job
+unchanged, call `validate_retry_job` with its ID: it renders the
+confirmation card with the job's original config, and the user confirms
+there, as for a new job.
 
 ---
 
