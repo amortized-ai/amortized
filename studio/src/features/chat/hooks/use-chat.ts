@@ -377,6 +377,7 @@ function buildProposedAction(toolResults: ToolResult[]): ProposedAction | null {
         dataRecordCount: validated.dataRecordCount,
         outputPrompt: validated.outputPrompt,
         prompts: validated.prompts,
+        benchmark: validated.benchmark,
         modelChecks: validated.modelChecks,
         ...(retry ? { retryOverrides: validated.retryOverrides } : {}),
       }
@@ -522,6 +523,9 @@ export function useChat() {
   const messages = useMemo<ChatMessage[]>(
     () => (persisted ? persisted.map(toChatMessage) : []),
     [persisted],
+  )
+  const transcriptRevision = useChatStore(
+    (s) => s.transcriptRevisions[s.currentConversationId ?? ""] ?? 0,
   )
 
   const [thinkingStep, setThinkingStep] = useState<string | null>(null)
@@ -1314,6 +1318,7 @@ export function useChat() {
 
   return {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,

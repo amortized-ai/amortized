@@ -10,6 +10,7 @@ import { PlanProgress } from "./plan-progress"
 import { DeleteConversationDialog } from "./delete-conversation-dialog"
 import { derivePlan } from "../utils/derive-plan-steps"
 import { clearConversationSession } from "@/lib/api-client"
+import { tryStartNewConversation } from "../utils/start-new-conversation"
 
 const MIN_WIDTH = 320
 const MAX_WIDTH = 700
@@ -18,6 +19,7 @@ function SidebarChatContent() {
   const navigate = useNavigate()
   const {
     messages,
+    transcriptRevision,
     sendMessage,
     selectOption,
     isStreaming,
@@ -48,6 +50,7 @@ function SidebarChatContent() {
       <PlanProgress plan={phasePlan} />
       <MessageList
         messages={messages}
+        transcriptRevision={transcriptRevision}
         onOptionSelect={handleSend}
         onConfirmAction={confirmAction}
         onRejectAction={rejectAction}
@@ -64,7 +67,6 @@ export function ChatSidebar() {
     currentConversationId,
     setCurrentConversationId,
     conversations,
-    addConversation,
     deleteConversation,
     replaceAllConversations,
     setPanelOpen,
@@ -135,18 +137,9 @@ export function ChatSidebar() {
   )
 
   const handleNewConversation = useCallback(() => {
-    const now = new Date().toISOString()
-    const convId = `conv-${Date.now()}`
-    addConversation({
-      id: convId,
-      title: "New conversation",
-      created_at: now,
-      updated_at: now,
-      messages: [],
-    })
-    setCurrentConversationId(convId)
+    tryStartNewConversation({ reusePlaceholder: false })
     setConvListOpen(false)
-  }, [addConversation, setCurrentConversationId])
+  }, [])
 
   const handleDeleteConversation = useCallback(
     (id: string) => {
@@ -195,16 +188,7 @@ export function ChatSidebar() {
   useEffect(() => {
     if (!_hasHydrated) return
     if (conversations.length === 0) {
-      const now = new Date().toISOString()
-      const convId = `conv-${Date.now()}`
-      addConversation({
-        id: convId,
-        title: "New conversation",
-        created_at: now,
-        updated_at: now,
-        messages: [],
-      })
-      setCurrentConversationId(convId)
+      tryStartNewConversation()
       return
     }
     if (
@@ -217,7 +201,6 @@ export function ChatSidebar() {
     _hasHydrated,
     conversations,
     currentConversationId,
-    addConversation,
     setCurrentConversationId,
   ])
 
