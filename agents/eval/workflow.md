@@ -189,6 +189,26 @@ Determine it BEFORE the dataset and metrics steps:
   id that isn't a classifier comparison's base, a provider model, an external
   endpoint). This is the default rubric/judge flow described in Steps 1–5. Leave
   `eval_mode` at its default.
+- **GRPO models** — a training job whose `algorithm` is `grpo`/`lora_grpo`. A
+  benchmark works for any GRPO model; the limits below are for **task-dataset** evals.
+  Read `config.reward_type`:
+  - `tool_call`: **no task-dataset eval yet.** It sends no tools and judges free text,
+    so it can't measure tool calling: don't run one, and tell the user that reason in
+    one sentence. If benchmarks are available, offer one instead and say it checks
+    general ability (the catalog has no tool-calling benchmark), not tool calling;
+    otherwise tell the user eval isn't available for tool-call models yet and go to
+    Step 6.
+  - `math` (or unset): a math benchmark (e.g. GSM8K) or a task-dataset eval. **Without
+    Eval Hub** (`list_evaluation_providers` returned `enabled: false`), no benchmark is
+    offered and the task-dataset eval reads only the `messages` column, which GRPO math
+    data (question and answer columns) usually lacks. Use an eval set that has `messages`:
+    - one the user provides, or
+    - a fresh set from the Step 1 hand-back (check its columns before Step 1.5), only if
+      the training job has no `parent_job_id`. With an SDG parent, SDG clones that recipe
+      and the set comes back without `messages`, so don't offer the hand-back.
+
+    A split or hold-out of the training data, or any set without `messages`, can't be
+    evaluated; if the user asks for one, give that reason in one sentence.
 
 Do NOT ask the user which kind — infer it from the model. Everything below is the
 generative flow unless a **classification path** note says otherwise.
@@ -244,6 +264,8 @@ you may still offer the listed sets, but note they are not verified
 same-task.)
 
 **Otherwise, use the training dataset as the trail to a held-out set.**
+(GRPO model without Eval Hub: skip this trail unless the training data has a `messages`
+column, and see Step 0.5 for which sets work.)
 Call `get_job` on the training job, read its `data_run_id` (a dataset
 run) or parent SDG job, then find the natural hold-out:
 
@@ -316,7 +338,8 @@ Call `request_orchestrator_help` with:
   eval set the user will evaluate that model on), and where you resume
   (Step 1.5 to confirm how much of the new set to score, then Step 3 metrics
   design, using the new SDG job ID as `parent_job_id`). The orchestrator has
-  no memory of your session, so include it all.
+  no memory of your session, so include it all. For a GRPO model without Eval
+  Hub, add that the set needs a chat `messages` column.
 
 **The eval set must mirror the model's training recipe** (same output/system
 prompt, teacher model, and output format) so the model is scored on the
