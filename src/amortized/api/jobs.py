@@ -1059,7 +1059,10 @@ class _RetryPlan:
             model_errors, self.warnings = await _validate_model_source(self.config, repo.conn)
             return [*errors, *model_errors]
         if self.job_type == JobType.eval:
-            return await _eval_static_errors(self.config, self.parent_job_id, repo.conn)
+            # As create: a benchmark retry is refused if its setup changed since the user
+            # approved the original run, and runs the recipe the server pins, never one sent in
+            # overrides.
+            return await _eval_admission_errors(self.config, self.parent_job_id, repo.conn)
         return []
 
 
@@ -1229,6 +1232,10 @@ async def validate_retry_job(
 
     # The parent is shown on its own, and create_job takes it out of the stored config.
     config.pop("parent_job_id", None)
+    # The prechecks pinned the approved benchmark recipe into the config. The card shows its
+    # facts but not the recipe itself: Confirm pins it again from the stored job.
+    definition = config.get("evaluation")
+    recipe = definition.pop("recipe", None) if isinstance(definition, dict) else None
     card = ValidatedJobConfig(
         job_type=plan.job_type,
         config=config,
@@ -1236,6 +1243,7 @@ async def validate_retry_job(
         warnings=plan.warnings,
         retry_of=job_id,
         retry_overrides=overrides or {},
+        benchmark=_benchmark_view(recipe, config),
         model_checks=_model_check_views(model_checks),
     )
     if plan.job_type == JobType.sdg:
