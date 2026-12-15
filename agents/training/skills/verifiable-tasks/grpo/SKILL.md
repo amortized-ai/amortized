@@ -260,11 +260,13 @@ offer OSFT on reference responses instead.
 ## Hold-out for evaluation
 
 The reward during training is not a test score: measuring the model needs prompts it never
-trained on. Accept the workflow's "Hold out a portion first" option (`split_dataset` before
-training, train on the complement) and keep the held-out run ID. What can be evaluated depends
-on the reward:
+trained on. When the workflow asks about a hold-out, recommend "Hold out a portion first"
+(`split_dataset` before training, train on the complement) and say why in one sentence: the
+training reward isn't a test score. If the user holds out, keep the held-out run ID. What
+can be evaluated depends on the reward:
 - **`math`:** a math benchmark (e.g. GSM8K) or a task-dataset eval on the held-out set.
-  Without Eval Hub, benchmarks aren't available and the task-dataset eval reads only a chat
+  With Eval Hub, the eval agent maps the held-out set's question / answer columns. Without
+  Eval Hub, benchmarks aren't available and the task-dataset eval reads only a chat
   `messages` column, which GRPO math data (the held-out split included) usually lacks. The
   eval agent then needs a set with `messages`: one the user provides, or a fresh SDG set if
   the job trained via `data_run_id` (with `parent_job_id`, SDG clones the training recipe,
@@ -284,7 +286,8 @@ options. Put the recommendation in the completion summary:
   base model on the same math benchmark (e.g. GSM8K) or held-out set, and name the held-out
   run ID. Add in one sentence that without Eval Hub the held-out split can't be used (it has
   no chat `messages` column), so the eval needs a set the user provides with `messages`, or
-  a fresh SDG set if this job trained via `data_run_id`.
+  a fresh SDG set if this job trained via `data_run_id`; with Eval Hub the held-out split
+  works.
 - **`tool_call`:** say that tool-calling eval isn't available yet, with the reason in one
   sentence (the eval doesn't give the model the tools or check its call, so it can't
   measure what GRPO trained). Add that a general benchmark can still check for
