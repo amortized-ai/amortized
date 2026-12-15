@@ -1,6 +1,8 @@
 """Tests for job CRUD API endpoints."""
 
+import json
 import os
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -673,3 +675,238 @@ class TestClassifierTrainingDataColumns:
         assert not await self._violations(
             monkeypatch, {"text": "q", "label": 0, "options": ["a", "b"]}, cfg
         )
+
+
+class TestGRPOConfirmCardWarnings:
+    @pytest.mark.asyncio
+    async def test_validate_warns_when_n_train_exceeds_dataset(
+        self, client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import amortized.api.jobs as jobs_mod
+
+        async def _count(_run_id: str) -> int:
+            return 300
+
+        monkeypatch.setattr(jobs_mod, "_dataset_record_count", _count)
+        body = {
+            "algorithm": "lora_grpo",
+            "model_name_or_path": "Qwen/Qwen3.5-0.8B",
+            "data_run_id": "d" * 32,
+            "prompt_batch_size": 60,
+        }
+        resp = await client.post("/api/v1/jobs/training/validate", json=body)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == []
+
+        resp = await client.post("/api/v1/jobs/training/validate", json={**body, "n_train": 500})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == [
+            "n_train (500) is larger than the dataset (300 rows): training uses all 300 rows."
+        ]
+
+
+VALIDATE_TRAINING = "/api/v1/jobs/training/validate"
+CREATE_TRAINING = "/api/v1/jobs/training"
+GRPO_BODY = {
+    "algorithm": "lora_grpo",
+    "model_name_or_path": "Qwen/Qwen3-0.6B",
+    "data_run_id": "d" * 32,
+}
+
+
+@pytest.fixture
+def serve_rows(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
+    """Make GRPO_BODY's data run one JSONL file of ``rows`` question/answer rows; the row
+    check and the record count then parse it as they would a real MLflow artifact."""
+    from amortized.api import datasets as datasets_api
+
+    def serve(rows: int) -> None:
+        jsonl = "\n".join(json.dumps({"question": f"q{i}", "answer": "1"}) for i in range(rows))
+
+        class _Client:
+            async def get_artifact(self, _run: object, _path: str) -> bytes:
+                return jsonl.encode()
+
+        async def _find(_client: object, _run: object) -> list[str]:
+            return ["data.jsonl"]
+
+        monkeypatch.setattr(datasets_api, "_mlflow_client", lambda: _Client())
+        monkeypatch.setattr(datasets_api, "_find_dataset_artifacts", _find)
+
+    return serve
+
+
+class TestGRPORowCount:
+    """verl runs rows // prompt_batch_size steps per epoch: no full batch fails with
+    ZeroDivisionError after GPU allocation, and a remainder is skipped every epoch."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [VALIDATE_TRAINING, CREATE_TRAINING])
+    @pytest.mark.parametrize(
+        ("rows", "overrides", "expected"),
+        [
+            (20, {"prompt_batch_size": 64}, "prompt_batch_size (64)"),
+            (20, {}, "prompt_batch_size (100)"),
+            (99, {}, "prompt_batch_size (100)"),
+            (300, {"prompt_batch_size": 64, "n_train": 50}, "n_train is 50"),
+            (20, {"prompt-batch-size": 64}, "prompt_batch_size (64)"),
+        ],
+    )
+    async def test_rejects_less_than_one_batch(
+        self,
+        client: httpx.AsyncClient,
+        serve_rows: Callable[[int], None],
+        path: str,
+        rows: int,
+        overrides: dict[str, object],
+        expected: str,
+    ) -> None:
+        serve_rows(rows)
+        resp = await client.post(path, json={**GRPO_BODY, **overrides})
+        assert resp.status_code == 422, resp.text
+        assert expected in resp.json()["message"]
+        assert (await client.get("/api/v1/jobs")).json() == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("rows", "overrides", "warnings"),
+        [
+            (20, {"prompt_batch_size": 20}, []),
+            (100, {}, []),
+            # 103 = 2 x 51 + 1: one row left over is below the warning share.
+            (103, {"prompt_batch_size": 51}, []),
+            (
+                103,
+                {"prompt_batch_size": 64},
+                [
+                    "prompt_batch_size (64) does not divide the 103 training rows: each epoch"
+                    " runs 1 step and skips 39 rows (37%), a different random set each epoch."
+                ],
+            ),
+        ],
+    )
+    async def test_validate_accepts_full_batches(
+        self,
+        client: httpx.AsyncClient,
+        serve_rows: Callable[[int], None],
+        rows: int,
+        overrides: dict[str, object],
+        warnings: list[str],
+    ) -> None:
+        serve_rows(rows)
+        resp = await client.post(VALIDATE_TRAINING, json={**GRPO_BODY, **overrides})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == warnings
+
+    @pytest.mark.asyncio
+    async def test_validate_skips_dataset_warnings_with_data_path(
+        self, client: httpx.AsyncClient, serve_rows: Callable[[int], None]
+    ) -> None:
+        # The worker trains on data_path, not data_run_id, so data_run_id's 103 rows (39
+        # skipped at 64) say nothing about the training data.
+        serve_rows(103)
+        body = {**GRPO_BODY, "prompt_batch_size": 64, "n_train": 500, "data_path": "/d.jsonl"}
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["warnings"] == []
+
+
+TOOL_CALL_ROW = {
+    "question": "Book a table for two",
+    "tools": [{"type": "function", "function": {"name": "book_table", "parameters": {}}}],
+    "target_tool_name": "book_table",
+    "target_arguments": {"party_size": 2},
+}
+TOOL_CALL_BODY = {
+    "algorithm": "lora_grpo",
+    "model_name_or_path": "Qwen/Qwen3-0.6B",
+    "reward_type": "tool_call",
+}
+SDG_RUN = "s" * 32
+UPLOAD_RUN = "u" * 32
+SPLIT_RUN = "p" * 32
+
+
+@pytest.fixture
+def mlflow_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MLflow runs for the tool_call source check: an SDG output, an upload, and a split of the
+    SDG output. Every run holds 100 single-turn tool-call rows."""
+    from amortized.api import datasets as datasets_api
+
+    tags = {
+        SDG_RUN: {"job_type": "sdg"},
+        UPLOAD_RUN: {"job_type": "upload", "source": "upload"},
+        SPLIT_RUN: {"job_type": "upload", "source": "split", "source_run_id": SDG_RUN},
+    }
+    jsonl = "\n".join(json.dumps(TOOL_CALL_ROW) for _ in range(100))
+
+    class _Client:
+        async def get_run(self, run_id: str) -> dict[str, object]:
+            run_tags = [{"key": k, "value": v} for k, v in tags.get(run_id, {}).items()]
+            return {"info": {"run_id": run_id}, "data": {"tags": run_tags}}
+
+        async def get_artifact(self, _run: object, _path: str) -> bytes:
+            return jsonl.encode()
+
+    async def _find(_client: object, _run: object) -> list[str]:
+        return ["data.jsonl"]
+
+    monkeypatch.setattr(datasets_api, "_mlflow_client", lambda: _Client())
+    monkeypatch.setattr(datasets_api, "_find_dataset_artifacts", _find)
+
+
+async def _succeeded_sdg(client: httpx.AsyncClient, mlflow_run_id: str) -> str:
+    import amortized.db.connection as _db_conn
+    from amortized.db.repository import Repository
+
+    sdg_id = str((await _create_sdg(client)).json()["id"])
+    async with _db_conn._pool.acquire() as conn:
+        await Repository(conn).update_job(sdg_id, status="succeeded", mlflow_run_id=mlflow_run_id)
+    return sdg_id
+
+
+# TODO(tool-call-sdg): remove with the SDG-source check once SDG can generate tool-call data.
+@pytest.mark.usefixtures("mlflow_runs")
+class TestGRPOToolCallSource:
+    """No SDG skill generates tool-call data yet, so tool_call training data must be uploaded."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", [VALIDATE_TRAINING, CREATE_TRAINING])
+    @pytest.mark.parametrize("source", ["parent_job_id", "data_run_id", "split"])
+    async def test_rejects_sdg_generated_data(
+        self, client: httpx.AsyncClient, path: str, source: str
+    ) -> None:
+        sdg_id = await _succeeded_sdg(client, SDG_RUN)
+        data = {
+            "parent_job_id": {"parent_job_id": sdg_id},
+            "data_run_id": {"data_run_id": SDG_RUN},
+            "split": {"data_run_id": SPLIT_RUN},
+        }[source]
+        resp = await client.post(path, json={**TOOL_CALL_BODY, **data})
+        assert resp.status_code == 422, resp.text
+        assert "SDG cannot generate tool-call data yet" in resp.json()["message"]
+        jobs = (await client.get("/api/v1/jobs")).json()
+        assert [j["type"] for j in jobs] == ["sdg"]
+
+    @pytest.mark.asyncio
+    async def test_data_path_is_not_checked(self, client: httpx.AsyncClient) -> None:
+        # The worker trains on data_path and ignores data_run_id, so an SDG data_run_id
+        # alongside it is not what the job trains on.
+        body = {**TOOL_CALL_BODY, "data_run_id": SDG_RUN, "data_path": "/tool_calls.jsonl"}
+        await _succeeded_sdg(client, SDG_RUN)
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert "SDG cannot generate tool-call data yet" not in resp.text
+
+    @pytest.mark.asyncio
+    async def test_accepts_uploaded_data(self, client: httpx.AsyncClient) -> None:
+        resp = await client.post(
+            VALIDATE_TRAINING, json={**TOOL_CALL_BODY, "data_run_id": UPLOAD_RUN}
+        )
+        assert resp.status_code == 200, resp.text
+
+    @pytest.mark.asyncio
+    async def test_math_reward_may_use_sdg_data(self, client: httpx.AsyncClient) -> None:
+        sdg_id = await _succeeded_sdg(client, SDG_RUN)
+        body = {**TOOL_CALL_BODY, "reward_type": "math", "parent_job_id": sdg_id}
+        resp = await client.post(VALIDATE_TRAINING, json=body)
+        assert "SDG cannot generate tool-call data yet" not in resp.text

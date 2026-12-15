@@ -192,7 +192,8 @@ def _rekey_checkpoint(out_dir: str, param_names: set[str]) -> None:
 def _base_model_id(adapter_dir: str) -> str:
     with open(f"{adapter_dir}/adapter_config.json") as f:
         config = json.load(f)
-    base = str(config.get("base_model_name_or_path", "")).strip()
+    # A null base (verl's lora_adapter export) must not become the string "None".
+    base = str(config.get("base_model_name_or_path") or "").strip()
     if not base:
         raise SystemExit(
             f"adapter_config.json in {adapter_dir} has no base_model_name_or_path"

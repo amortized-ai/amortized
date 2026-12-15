@@ -24,6 +24,7 @@ import { useEntityNamesStore } from "@/stores/entity-names-store"
 import { formatDuration } from "../lib/format"
 import type { ModelRecord } from "@/types/api"
 import type { AllMetricsData } from "@/features/jobs/api/use-jobs"
+import { GRPO_METRICS } from "@/features/jobs/lib/metric-aliases"
 import {
   Copy,
   X,
@@ -419,7 +420,7 @@ function MetadataRow({
 
 function MetricsTab({ runId }: { runId: string }) {
   const { data: runData, isLoading } = useModelRunData(runId || null)
-  const { data: jobsData } = useModelJobs(runId || null)
+  const { data: jobsData, isLoading: jobsLoading } = useModelJobs(runId || null)
 
   const metricsData: AllMetricsData | undefined = runData
     ? {
@@ -437,7 +438,19 @@ function MetricsTab({ runId }: { runId: string }) {
     }
   }
 
-  return <TrainingMetricsChart data={metricsData} isLoading={isLoading} />
+  // When the jobs API is slow or unavailable, fall back to the run's own metrics so a
+  // GRPO run never renders the loss layout.
+  const algorithm =
+    jobsData?.trainingJob?.config?.algorithm ??
+    (runData?.histories?.[GRPO_METRICS.reward] ? "lora_grpo" : undefined)
+
+  return (
+    <TrainingMetricsChart
+      data={metricsData}
+      isLoading={isLoading || jobsLoading}
+      algorithm={algorithm}
+    />
+  )
 }
 
 // ---------------------------------------------------------------------------
