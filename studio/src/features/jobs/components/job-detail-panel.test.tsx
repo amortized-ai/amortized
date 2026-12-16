@@ -2,11 +2,12 @@ import { render, screen, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { MemoryRouter } from "react-router"
 import { describe, expect, it, vi } from "vitest"
-import type { EvalResults } from "@/lib/api-client"
+import type { EvalHubLink, EvalResults } from "@/lib/api-client"
 import type { Job } from "@/types/api"
 import { JobDetailPanel } from "./job-detail-panel"
 
 const evalResults = vi.hoisted(() => ({ current: null as EvalResults | null }))
+const evalHubLink = vi.hoisted(() => ({ current: null as EvalHubLink | null }))
 
 vi.mock("../api/use-jobs", () => {
   const mutation = () => ({ mutate: vi.fn(), isPending: false })
@@ -16,7 +17,10 @@ vi.mock("../api/use-jobs", () => {
     useRetryJob: mutation,
     useJobLogs: () => ({ data: undefined, isLoading: false }),
     useJobMlflowMetrics: () => ({ data: undefined, isLoading: false }),
-    useEvalResults: () => ({ data: evalResults.current, isLoading: false }),
+    useEvalResults: () => ({
+      data: { results: evalResults.current, evalhub: evalHubLink.current },
+      isLoading: false,
+    }),
   }
 })
 vi.mock("@/features/datasets/api/use-datasets", () => ({ useDatasets: () => ({ data: [] }) }))
@@ -105,9 +109,11 @@ describe("Overview sync error", () => {
 describe("View in Eval Hub", () => {
   const hubJob: Job = { ...job, execution_owner: "evalhub" }
   const url = "https://dashboard.example.com/evaluation/amz-alice/results/hub-1"
+  const link: EvalHubLink = { job_id: "hub-1", tenant: "amz-alice" }
 
   it("links a Hub job to the dashboard's Evaluations page", () => {
-    evalResults.current = { ...base, evalhub: { job_id: "hub-1", tenant: "amz-alice" } }
+    evalResults.current = base
+    evalHubLink.current = link
     hubUrl.current = url
     try {
       render(
@@ -121,11 +127,29 @@ describe("View in Eval Hub", () => {
     } finally {
       hubUrl.current = null
       evalResults.current = null
+      evalHubLink.current = null
+    }
+  })
+
+  it("links a failed Hub job that reported no results", () => {
+    evalHubLink.current = link
+    hubUrl.current = url
+    try {
+      render(
+        <MemoryRouter>
+          <JobDetailPanel job={{ ...hubJob, status: "failed" }} open onOpenChange={() => {}} />
+        </MemoryRouter>,
+      )
+      expect(screen.getByRole("link", { name: "View in Eval Hub" })).toHaveAttribute("href", url)
+    } finally {
+      hubUrl.current = null
+      evalHubLink.current = null
     }
   })
 
   it("has no link when the dashboard's Evaluations page is off", () => {
-    evalResults.current = { ...base, evalhub: { job_id: "hub-1", tenant: "amz-alice" } }
+    evalResults.current = base
+    evalHubLink.current = link
     try {
       render(
         <MemoryRouter>
@@ -135,6 +159,7 @@ describe("View in Eval Hub", () => {
       expect(screen.queryByRole("link", { name: "View in Eval Hub" })).toBeNull()
     } finally {
       evalResults.current = null
+      evalHubLink.current = null
     }
   })
 

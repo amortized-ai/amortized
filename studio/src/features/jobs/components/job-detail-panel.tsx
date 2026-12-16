@@ -625,7 +625,8 @@ function formatEvalScore(value: number | null | undefined, metadata?: EvalMetric
 
 function EvalResultsTab({ job }: { job: Job }) {
   const isDone = job.status === "succeeded" || (job.execution_owner === "evalhub" && ["failed", "cancelled"].includes(job.status))
-  const { data: results, isLoading } = useEvalResults(job.id, isDone)
+  const { data, isLoading } = useEvalResults(job.id, isDone)
+  const results = data?.results ?? null
 
   if (!isDone) {
     return (

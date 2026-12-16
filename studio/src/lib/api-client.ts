@@ -281,8 +281,6 @@ export interface EvalResults {
   base?: EvalModelMetrics
   tuned?: EvalModelMetrics
   judge?: EvalJudgeMetrics
-  // Jobs run by Eval Hub: where the job is in the dashboard's Evaluations page.
-  evalhub?: EvalHubLink | null
 }
 
 /** A Hub job's id and tenant (the user's namespace). */
@@ -291,7 +289,14 @@ export interface EvalHubLink {
   tenant: string
 }
 
-export async function getEvalResults(id: string): Promise<EvalResults | null> {
+export interface EvalResultsResponse {
+  results: EvalResults | null
+  // Jobs run by Eval Hub: where the job is in the dashboard's Evaluations page. Kept apart
+  // from results so a Hub job that failed before reporting still links there.
+  evalhub: EvalHubLink | null
+}
+
+export async function getEvalResults(id: string): Promise<EvalResultsResponse> {
   logger.debug("getEvalResults", { id })
   const resp = await get<{
     job_id: string
@@ -299,7 +304,7 @@ export async function getEvalResults(id: string): Promise<EvalResults | null> {
     message?: string
     evalhub?: EvalHubLink | null
   }>(`/api/v1/jobs/${id}/eval-results`)
-  return resp.results ? { ...resp.results, evalhub: resp.evalhub ?? null } : null
+  return { results: resp.results ?? null, evalhub: resp.evalhub ?? null }
 }
 
 // --- Evaluations (cross-model comparison groups) ---

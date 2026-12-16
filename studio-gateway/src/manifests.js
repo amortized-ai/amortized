@@ -8,7 +8,7 @@
 //     through the chart's server.extra* hooks);
 //   - the residual K8s objects the gateway applies directly (the namespace, the
 //     openshell client-cert Secret the server mounts, an optional SDG teacher-keys
-//     Secret, a per-user GPU quota and, with Eval Hub, the user's own read access).
+//     Secret, a per-user GPU quota).
 // The per-user OpenShell egress rule (the user's MCP host) is applied by the
 // provisioner via `openshell policy update` (provision.js), not templated here.
 
@@ -244,7 +244,9 @@ function gpuQuota(ns) {
 // through the user's server and this gateway, which act with their own service accounts. The
 // RHOAI dashboard's Evaluations page (the Eval Hub UI) calls both with the user's own token,
 // so without these the user's evaluations are invisible there. Read-only, so the page cannot
-// cancel or rerun the server's jobs.
+// cancel or rerun the server's jobs. `user` must be a name Kubernetes returned for the user's
+// own token (provision.js ensureDashboardAccess), never one from proxy headers: those can carry
+// a shortened name, and Kubernetes doesn't check that a bound name belongs to anyone.
 const OWNER_EVALHUB_VIEW = 'amortized-owner-evalhub-view';
 const OWNER_MLFLOW_VIEW = 'amortized-owner-mlflow-view';
 const MLFLOW_VIEW_CLUSTER_ROLE = 'mlflow-operator-mlflow-view';
@@ -293,7 +295,6 @@ function residualObjects(ns, user) {
     mtlsCertsPresent() ? openshellTlsSecret(ns) : null,
     gpuQuota(ns),
     teacherKeysSecret(ns),
-    ...(HUB_ENABLED ? ownerEvalHubAccess(ns, user) : []),
   ].filter(Boolean);
 }
 
