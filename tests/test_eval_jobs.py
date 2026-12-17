@@ -979,6 +979,25 @@ class TestRetryEvalJob:
         assert probed == []
 
     @pytest.mark.asyncio
+    async def test_retry_card_refuses_a_key_config_json_would_drop(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # config_json replaces the flat args, so a judge.api_key sent beside a credential-free
+        # config_json never reaches the checked config. The card returns the overrides
+        # (retry_overrides) for Confirm, so the key must be refused, not echoed back.
+        job_id = await self._seed_failed_eval(client)
+        judge = {"base_url": "http://judge:8000/v1", "model": "j"}
+        keyed = {"config_json": json.dumps(EVAL_BODY), "judge": {**judge, "api_key": "sk-x1"}}
+        response = await client.post(f"/api/v1/jobs/{job_id}/retry/validate", json=keyed)
+        assert response.status_code == 422, response.text
+        assert "judge.api_key" in response.text and "sk-x1" not in response.text
+        # The same overrides without the key are still returned for Confirm.
+        keyless = {"config_json": json.dumps(EVAL_BODY), "judge": judge}
+        response = await client.post(f"/api/v1/jobs/{job_id}/retry/validate", json=keyless)
+        assert response.status_code == 200, response.text
+        assert response.json()["retry_overrides"] == keyless
+
+    @pytest.mark.asyncio
     async def test_retry_validates_a_parent_given_through_config_json(
         self, client: httpx.AsyncClient
     ) -> None:

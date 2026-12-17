@@ -1479,7 +1479,9 @@ async def validate_retry_job(
     the facts the confirmation card shows."""
     plan = await _plan_retry(job_id, overrides)
     config, parent_job_id = plan.config, plan.parent_job_id
-    credential_error = inline_credential_error(config)
+    # The overrides too: the card returns them (retry_overrides), and config_json drops flat
+    # args beside it, so a key sent there never reaches the normalized config.
+    credential_error = inline_credential_error(config) or inline_credential_error(overrides or {})
     if credential_error:
         raise HTTPException(status_code=422, detail=[credential_error])
     async with get_pool().acquire() as conn:
