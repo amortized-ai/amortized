@@ -58,8 +58,9 @@ async def fetch_document_chunks(document_id: str) -> list[str]:
 async def is_lora_export(run_id: str) -> bool:
     """True when the training run's model artifacts are a bare PEFT adapter.
 
-    lora_sft saves adapter_config.json/adapter_model.safetensors at the top
-    of model/ and no merged hf_format export; every other algorithm exports
+    LoRA runs from before the merge-after-training export saved
+    adapter_config.json/adapter_model.safetensors at the top of model/ and
+    no merged hf_format export; everything else exports
     model/hf_format/<step>/. Detection is by artifact listing, not the
     parent job's algorithm field, so any peft-style export is handled.
     """
@@ -144,9 +145,10 @@ async def resolve_training_model(
     Returns (served_model_name, model_path, pre_commands). model_path is the
     in-container directory the model checkpoint ends up in.
 
-    LoRA adapters are merged into the base model (merge-then-full-train)
-    because vLLM cannot serve bare adapters; for training resume the same
-    merge semantics apply. Non-LoRA checkpoints use the last step directly.
+    Checkpoints in model/hf_format/ (every algorithm, including LoRA runs,
+    which merge their adapter after training) use the last step directly.
+    Runs from before that exported only a LoRA adapter; it is merged into
+    the base model here, because vLLM cannot serve bare adapters.
 
     When *skip_display_name* is True the served_model_name resolution is
     skipped (returns ``""``), avoiding a wasted MLflow round-trip when

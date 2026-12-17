@@ -293,5 +293,5 @@ options. Put the recommendation in the completion summary:
   measure what GRPO trained). Add that a general benchmark can still check for
   regressions, and name the held-out run ID kept for when it is.
 
-`lora_grpo` exports a LoRA adapter, which the eval merges into the base model; `grpo`
-exports full merged weights. Both are registered in MLflow's model registry.
+Both `lora_grpo` and `grpo` export full merged weights (`lora_grpo` merges its LoRA adapter
+after training and also keeps the adapter under `adapter/`). Both are registered in MLflow's model registry.

@@ -143,6 +143,108 @@ class TestBuildResumeFromFinetuned:
         assert "ln -sfn" in result.pre_commands[-1]
         assert "merge_lora.py" in result.config_files
 
+    @staticmethod
+    def _lora_parent_resolve(monkeypatch) -> None:
+        async def fake_resolve(config, *, skip_display_name=False):
+            return (
+                "",
+                "/amortized/work/served_model/merged",
+                [
+                    "python3 /amortized/merge_lora.py /amortized/work/served_model/model"
+                    " /amortized/work/served_model/merged"
+                ],
+            )
+
+        monkeypatch.setattr(training_builder, "resolve_training_model", fake_resolve)
+
+    _UPLOAD_MERGED = (
+        "mlflow artifacts log-artifacts -l /amortized/work/merged_export -r $MLFLOW_RUN_ID -a model"
+    )
+
+    @pytest.mark.asyncio
+    async def test_lora_sft_from_parent_merges_into_parent_model(
+        self, monkeypatch, _mock_parent, tmp_path
+    ) -> None:
+        """#600: the parent model exists only in the training pod, so the adapter is merged
+        into it there; eval then loads model/hf_format/ with no merge."""
+        import json
+        import subprocess
+
+        self._lora_parent_resolve(monkeypatch)
+        config = {
+            "algorithm": "lora_sft",
+            "training_job_id": "parent-1",
+            "data_path": "/data/train.jsonl",
+            "output_dir": str(tmp_path),
+        }
+        result = await training_builder.build({"id": "j4", "type": "training"}, config, {})
+
+        [post] = result.post_commands
+        set_base, merge, upload_merged, upload_adapter = post.split(" && ")
+        assert merge == (
+            f"python3 /amortized/merge_lora.py {tmp_path}"
+            " /amortized/work/merged_export/hf_format/final"
+        )
+        assert upload_merged == self._UPLOAD_MERGED
+        assert upload_adapter == (
+            f"mlflow artifacts log-artifacts -l {tmp_path} -r $MLFLOW_RUN_ID -a adapter"
+        )
+        # The child's lineage still names the original HF base.
+        assert result.resolved_config["model_name_or_path"] == "meta-llama/Llama-3.1-8B"
+
+        # The adapter is merged into the in-pod parent model, not the original HF base.
+        (tmp_path / "adapter_config.json").write_text(
+            json.dumps({"base_model_name_or_path": "meta-llama/Llama-3.1-8B"})
+        )
+        subprocess.run(["sh", "-c", set_base], check=True)
+        saved = json.loads((tmp_path / "adapter_config.json").read_text())
+        assert saved["base_model_name_or_path"] == "/amortized/work/served_model/merged"
+
+    @pytest.mark.asyncio
+    async def test_lora_grpo_from_parent_merges_into_parent_model(
+        self, monkeypatch, _mock_parent
+    ) -> None:
+        self._lora_parent_resolve(monkeypatch)
+        config = {
+            "algorithm": "lora_grpo",
+            "training_job_id": "parent-1",
+            "data_path": "org/ds",
+        }
+        result = await training_builder.build({"id": "j5", "type": "training"}, config, {})
+
+        [post] = result.post_commands
+        assert ' "$ADAPTER" /amortized/work/served_model/merged' in post
+        assert "meta-llama/Llama-3.1-8B" not in post
+        assert post.endswith(
+            'python3 /amortized/strip_vision_lora.py "$ADAPTER"'
+            ' && python3 /amortized/merge_lora.py "$ADAPTER"'
+            " /amortized/work/merged_export/hf_format/final"
+            f" && {self._UPLOAD_MERGED}"
+            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
+        )
+
+    @pytest.mark.asyncio
+    async def test_lora_sft_from_hf_model_also_exports_merged_weights(self) -> None:
+        files: dict[str, str] = {}
+        config = {
+            "algorithm": "lora_sft",
+            "model_name_or_path": "meta-llama/Llama-3.1-8B",
+            "data_path": "/data/train.jsonl",
+        }
+        result = await training_builder.build({"id": "j6", "type": "training"}, config, files)
+
+        [post] = result.post_commands
+        assert post.startswith("python3 -c ")
+        assert " /amortized/work/output meta-llama/Llama-3.1-8B && " in post
+        assert (
+            " && python3 /amortized/merge_lora.py /amortized/work/output"
+            " /amortized/work/merged_export/hf_format/final"
+            f" && {self._UPLOAD_MERGED}"
+            " && mlflow artifacts log-artifacts -l /amortized/work/output"
+            " -r $MLFLOW_RUN_ID -a adapter"
+        ) in post
+        assert "merge_lora.py" in files
+
     @pytest.mark.asyncio
     async def test_build_without_training_job_id_uses_model_name(self) -> None:
         config = {

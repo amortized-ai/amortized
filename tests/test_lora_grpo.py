@@ -147,8 +147,8 @@ class TestGRPOBuild:
         assert parsed["n_gpus"] == 2
         # The persisted config keeps the real source so clones re-download the dataset.
         assert result.resolved_config["data_path"] == "/amortized/work/data/generated_data"
-        # Exported like lora_sft: only the last verl adapter dir becomes model/, after its
-        # adapter_config.json is given the base model.
+        # The last verl adapter is given its base model, merged into it, and the merged
+        # weights become model/hf_format/final/; the adapter itself goes to adapter/.
         [post] = result.post_commands
         assert post.startswith(
             "ADAPTER=$(ls -d /amortized/work/output/checkpoints/global_step_*/actor/lora_adapter"
@@ -156,8 +156,13 @@ class TestGRPOBuild:
         )
         assert post.endswith(
             ' "$ADAPTER" m && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
-            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a model'
+            ' && python3 /amortized/merge_lora.py "$ADAPTER"'
+            " /amortized/work/merged_export/hf_format/final"
+            " && mlflow artifacts log-artifacts -l /amortized/work/merged_export"
+            " -r $MLFLOW_RUN_ID -a model"
+            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
         )
+        assert "merge_lora.py" in files
         assert files["strip_vision_lora.py"] == (ASSETS / "strip_vision_lora.py").read_text()
 
     @pytest.mark.asyncio
@@ -578,18 +583,15 @@ class TestGRPOApiChecks:
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
         assert not any("backend" in e for e in errors)
 
-    # TODO(#600): remove once lora_grpo from a parent model can be evaluated.
     @pytest.mark.asyncio
-    async def test_lora_grpo_from_training_parent_rejected(self) -> None:
+    async def test_lora_grpo_from_training_parent_accepted(self) -> None:
+        # #600: a LoRA child of a parent job exports merged full weights, so eval can load it.
         from amortized.api import jobs as jobs_api
 
-        config = {"algorithm": "lora_grpo", "training_job_id": "parent-job"}
-        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
-        assert any("training_job_id is not supported for lora_grpo" in e for e in errors)
-
-        config["algorithm"] = "grpo"
-        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
-        assert not any("training_job_id" in e for e in errors)
+        for algorithm in ("lora_grpo", "grpo"):
+            config = {"algorithm": algorithm, "training_job_id": "parent-job"}
+            errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+            assert not any("training_job_id" in e for e in errors)
 
 
 # The math demo config (Qwen3.5-2B on MATH-500): no SDG job or upload needed.

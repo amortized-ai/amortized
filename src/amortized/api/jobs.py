@@ -447,14 +447,6 @@ def _grpo_config_errors(config: dict[str, Any], algorithm: str) -> list[str]:
             f"backend {backend!r} is not supported for {algorithm}: only the verl"
             " backend is available (remove `backend` or set it to 'verl')"
         )
-    if algorithm == "lora_grpo" and str(config.get("training_job_id") or "").strip():
-        # TODO(#600): the adapter's base would be the parent model merged inside the training
-        # pod, which no later eval job can load. Drop this once that model is exported.
-        errors.append(
-            "training_job_id is not supported for lora_grpo yet: the adapter's base would be"
-            " the parent model as merged inside the training pod, which eval cannot load."
-            " Start lora_grpo from a Hugging Face model (model_name_or_path) instead."
-        )
     return errors
 
 

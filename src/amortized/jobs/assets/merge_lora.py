@@ -1,13 +1,13 @@
-"""Merge a PEFT LoRA adapter into its base model for serving.
+"""Merge a PEFT LoRA adapter into its base model.
 
-lora_sft training runs export ONLY the adapter (adapter_config.json +
-adapter_model.safetensors, plus checkpoints) — there is no merged
-model/hf_format export like sft/osft produce. vLLM cannot serve a bare
-adapter, so the eval flow merges it first: load the base model named by
-adapter_config.json's base_model_name_or_path, apply the adapter,
-merge_and_unload(), and save a standard checkpoint. This mirrors what
-patch_model_config.py does for bare text towers — a pre-serve transform
-that makes the export servable.
+LoRA training runs (lora_sft, lora_grpo) merge their adapter at the end of
+training and export the result as model/hf_format/final/, like sft/osft,
+because vLLM cannot serve a bare adapter and the model the adapter was
+trained on may exist only in the training pod (a parent job's model).
+Older runs exported only the adapter at the top of model/; eval and
+training resume still merge those before use. Either way: load the base
+model named by adapter_config.json's base_model_name_or_path, apply the
+adapter, merge_and_unload(), and save a standard checkpoint.
 
 The merge is architecture-agnostic: target modules are derived from the
 checkpoint keys themselves and validated against the loaded base, so
