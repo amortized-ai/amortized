@@ -863,6 +863,31 @@ class TestGRPORowCount:
         assert resp.status_code == 200, resp.text
         assert resp.json()["warnings"] == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_path", ["", "/d.jsonl"])
+    async def test_retry_card_shows_the_dataset_warnings_a_new_card_shows(
+        self, client: httpx.AsyncClient, serve_rows: Callable[[int], None], data_path: str
+    ) -> None:
+        # n_train 500 > 103 rows, and 39 of them skipped each epoch at 64: an unchanged retry
+        # warns as the original job's card did, and likewise not with a data_path.
+        serve_rows(103)
+        body: dict[str, object] = {**GRPO_BODY, "prompt_batch_size": 64, "n_train": 500}
+        if data_path:
+            body["data_path"] = data_path
+        fresh = await client.post(VALIDATE_TRAINING, json=body)
+        assert fresh.status_code == 200, fresh.text
+        created = await client.post(CREATE_TRAINING, json=body)
+        assert created.status_code == 201, created.text
+        job_id = created.json()["id"]
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute("UPDATE jobs SET status = 'failed' WHERE id = $1", job_id)
+        card = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert card.status_code == 200, card.text
+        assert card.json()["warnings"] == fresh.json()["warnings"]
+        assert len(card.json()["warnings"]) == (0 if data_path else 2)
+
 
 TOOL_CALL_ROW = {
     "question": "Book a table for two",

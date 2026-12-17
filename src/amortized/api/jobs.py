@@ -1520,6 +1520,15 @@ async def validate_retry_job(
     card.data_record_count = await _dataset_record_count(data_run)
     if plan.job_type == JobType.training:
         card.trainer_default_fields = _trainer_default_fields(config)
+        # As validate_training_job: GRPO's dataset warnings, skipped with a data_path (the
+        # count describes data_run_id, not the file the worker trains on).
+        if not config.get("data_path"):
+            count = card.data_record_count
+            card.warnings = [
+                *card.warnings,
+                *_grpo_n_train_warning(config, count),
+                *_grpo_skipped_rows_warning(config, count),
+            ]
     return card
 
 
