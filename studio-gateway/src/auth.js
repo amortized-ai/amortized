@@ -86,6 +86,13 @@ async function resolveUser(req) {
   return DEV_USER;
 }
 
+// The username Kubernetes returns for the request's own token, or '' without one. Unlike
+// resolveUser it never reads proxy headers, so it is safe to name in a RoleBinding.
+async function reviewedUser(req) {
+  const token = bearerToken(req);
+  return token ? usernameFromToken(token) : '';
+}
+
 // Debug helper: which identity signals are present on the request.
 function identityDebug(req) {
   return {
@@ -96,4 +103,4 @@ function identityDebug(req) {
   };
 }
 
-module.exports = { resolveUser, identityDebug };
+module.exports = { resolveUser, reviewedUser, identityDebug };

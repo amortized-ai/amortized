@@ -16,7 +16,7 @@ import {
   getMlflowMetricHistory,
 } from "@/lib/api-client"
 import type { Job, JobFilters, PaginationParams, MlflowRun } from "@/types/api"
-import type { EvalResults } from "@/lib/api-client"
+import type { EvalResultsResponse } from "@/lib/api-client"
 import { useEntityNamesStore } from "@/stores/entity-names-store"
 import { ALL_HISTORY_KEYS } from "../lib/metric-aliases"
 
@@ -113,7 +113,7 @@ export function useJobLogs(jobId: string | null, isActive = false) {
 }
 
 export function useEvalResults(jobId: string | null, enabled = false) {
-  return useQuery<EvalResults | null>({
+  return useQuery<EvalResultsResponse>({
     queryKey: ["jobs", jobId, "eval-results"],
     queryFn: () => getEvalResults(jobId!),
     enabled: !!jobId && enabled,
