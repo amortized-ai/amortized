@@ -999,7 +999,7 @@ _GRPO_TOOL_CALL_FIELDS = {"question", "tools", "target_tool_name", "target_argum
 # for every algorithm, since any key reaches the training-hub YAML. The CLI's `"callable": True`
 # params plus classifier_sft's model_class/loss_fn, which it imports itself;
 # test_thub_callable_keys_cover_training_hub checks this against an installed training-hub.
-# gepa's callable params are out of scope here (#601).
+# gepa is not supported by amortized, so its callable params are not listed.
 _THUB_CALLABLE_KEYS = frozenset(
     {
         # lora_grpo / grpo

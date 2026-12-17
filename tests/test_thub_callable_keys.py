@@ -13,7 +13,7 @@ import pytest
 from amortized.api import jobs as jobs_api
 from amortized.models import TrainingJobRequest
 
-# gepa's callable params are out of scope for this guard.
+# gepa is not supported by amortized, so its callable params are not checked.
 _EXCLUDED_ALGORITHMS = {"gepa"}
 # classifier_sft imports these itself (algorithms/classifier_sft.py `_resolve_dotted`); the CLI
 # passes them through as plain strings, so they are not marked "callable" in its param defs.
