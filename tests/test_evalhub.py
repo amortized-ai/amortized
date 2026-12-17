@@ -809,6 +809,50 @@ async def test_benchmark_requires_neither_task_dataset_nor_judge(hub_http_client
 
 
 @pytest.mark.asyncio
+async def test_benchmark_retry_rechecks_the_approved_recipe(hub_http_client, monkeypatch):
+    from amortized.db.connection import get_pool
+    from amortized.integrations.evalhub.catalog import fingerprint
+
+    recipe = copy.deepcopy(BENCHMARK_RECIPE)
+    monkeypatch.setattr(client, "benchmark_recipe", AsyncMock(return_value=(recipe, [])))
+    request = {
+        "endpoint": TASK["endpoint"],
+        "evaluation": {
+            "kind": "benchmark",
+            "provider_id": "amortized-lighteval",
+            "benchmark_id": "gsm8k",
+        },
+    }
+    card = (await hub_http_client.post("/api/v1/jobs/eval/validate", json=request)).json()
+    job = (await hub_http_client.post("/api/v1/jobs/eval", json=card["config"])).json()
+    async with get_pool().acquire() as conn:
+        await conn.execute("UPDATE jobs SET status = 'failed' WHERE id = $1", job["id"])
+
+    # The retry card shows the benchmark as a new card does, without the saved recipe.
+    validated = await hub_http_client.post(f"/api/v1/jobs/{job['id']}/retry/validate")
+    assert validated.status_code == 200, validated.text
+    retry_card = validated.json()
+    assert retry_card["benchmark"]["name"] == "GSM8K"
+    assert retry_card["benchmark"]["recipe_fingerprint"] == fingerprint(recipe)
+    assert "recipe" not in retry_card["config"]["evaluation"]
+
+    # A recipe sent through overrides is never trusted: the retry stores the server's.
+    forged = {**retry_card["config"]["evaluation"], "recipe": {"parameters": {"num_few_shot": 0}}}
+    retried = await hub_http_client.post(
+        f"/api/v1/jobs/{job['id']}/retry", json={"evaluation": forged}
+    )
+    assert retried.status_code == 201, retried.text
+    assert retried.json()["config"]["evaluation"]["recipe"] == recipe
+
+    # The setup changed since the user approved the original run: no card, and Confirm refuses.
+    recipe["adapter_digest"] = "sha256:changed"
+    for suffix in ("retry/validate", "retry"):
+        stale = await hub_http_client.post(f"/api/v1/jobs/{job['id']}/{suffix}")
+        assert stale.status_code == 422, suffix
+        assert "changed since validation" in stale.text
+
+
+@pytest.mark.asyncio
 async def test_warning_blocks_card_without_submitting(hub_http_client, monkeypatch):
     from amortized.api import jobs
 
