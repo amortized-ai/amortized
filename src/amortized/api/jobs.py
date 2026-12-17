@@ -404,8 +404,6 @@ async def _split_source_run(run_id: str) -> str:
     return str(tags.get("source_run_id") or "") if tags.get("source") == "split" else ""
 
 
-# TODO(#601): the guard covers only the GRPO callable keys (_THUB_CALLABLE_KEYS); extend it to
-# every training-hub param that imports a dotted path.
 def _thub_key_errors(config: dict[str, Any]) -> list[str]:
     """training-hub finds each key's parameter as "--" + key.replace("_", "-"), so `reward-fn`
     reaches the same parameter as `reward_fn`. Check keys in that normalized form."""
@@ -427,7 +425,10 @@ def _thub_key_errors(config: dict[str, Any]) -> list[str]:
         # holds storage and MLflow credentials — arbitrary code, so not accepted from a request.
         errors.append(
             f"{', '.join(callables)} cannot be set on a job: training-hub would import"
-            " arbitrary code. Use reward_type (math or tool_call) for lora_grpo/grpo instead."
+            " arbitrary code. Built-in alternatives: reward_type (math or tool_call) for"
+            " lora_grpo/grpo, loss_type for embedding_sft; for a custom classifier_sft"
+            " architecture, use trust_remote_code with revision pinned to a commit."
+            " Otherwise remove the key."
         )
     return errors
 
@@ -994,8 +995,23 @@ _GRPO_ANSWER_COLUMNS = ("ground_truth", "answer", "label", "category", "output")
 # TODO(multi-turn): accept multi-turn `messages` traces once they're supported.
 _GRPO_TOOL_CALL_FIELDS = {"question", "tools", "target_tool_name", "target_arguments"}
 
-# training-hub params it resolves by importing a dotted module path (arbitrary code).
-_THUB_CALLABLE_KEYS = ("reward_fn", "rollout_fn", "iteration_callback")
+# training-hub params it resolves by importing a dotted module path (arbitrary code). Rejected
+# for every algorithm, since any key reaches the training-hub YAML. The CLI's `"callable": True`
+# params plus classifier_sft's model_class/loss_fn, which it imports itself;
+# test_thub_callable_keys_cover_training_hub checks this against an installed training-hub.
+# gepa's callable params are out of scope here (#601).
+_THUB_CALLABLE_KEYS = frozenset(
+    {
+        # lora_grpo / grpo
+        "reward_fn",
+        "rollout_fn",
+        "iteration_callback",
+        # embedding_sft, classifier_sft
+        "loss_fn",
+        # classifier_sft
+        "model_class",
+    }
+)
 
 
 def _trainer_default_fields(config: dict[str, Any]) -> list[str]:
