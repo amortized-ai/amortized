@@ -124,7 +124,12 @@ def _patched_adapter(adapter_dir: str, model, dtype) -> str:
     # a no-op and something went wrong upstream (e.g. an untrained export).
     b_keys = [k for k in remapped if k.endswith(".lora_B.weight")]
     if b_keys and all(remapped[k].abs().sum().item() == 0 for k in b_keys):
-        raise SystemExit("all adapter lora_B tensors are zero — merge would be a no-op")
+        raise SystemExit(
+            "all adapter lora_B tensors are zero: the LoRA adapter learned nothing, so the"
+            " merged model would equal its base. For GRPO, check the run's critic/score (reward)"
+            " and response_length/clip_ratio metrics: a reward that stays at 0, often from"
+            " responses truncated at max_tokens, gives no gradient."
+        )
 
     with open(f"{adapter_dir}/adapter_config.json") as f:
         config = json.load(f)

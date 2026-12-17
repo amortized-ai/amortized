@@ -156,11 +156,11 @@ class TestGRPOBuild:
         )
         assert post.endswith(
             ' "$ADAPTER" m && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
+            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
             ' && python3 /amortized/merge_lora.py "$ADAPTER"'
             " /amortized/work/merged_export/hf_format/final"
             " && mlflow artifacts log-artifacts -l /amortized/work/merged_export"
             " -r $MLFLOW_RUN_ID -a model"
-            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
         )
         assert "merge_lora.py" in files
         assert files["strip_vision_lora.py"] == (ASSETS / "strip_vision_lora.py").read_text()

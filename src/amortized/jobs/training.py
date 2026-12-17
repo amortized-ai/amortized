@@ -359,10 +359,12 @@ async def build(
             with open(os.path.join(assets_dir, "strip_vision_lora.py")) as f:
                 config_files["strip_vision_lora.py"] = f.read()
             export_steps.append(f"python3 /amortized/strip_vision_lora.py {adapter}")
+        # The adapter is uploaded before the merge, so a failed merge (an architecture
+        # merge_lora.py can't load, OOM, an adapter that learned nothing) still keeps it.
         export_steps += [
+            f"mlflow artifacts log-artifacts -l {adapter} -r $MLFLOW_RUN_ID -a adapter",
             f"python3 /amortized/merge_lora.py {adapter} {_MERGED_EXPORT_DIR}/hf_format/final",
             f"mlflow artifacts log-artifacts -l {_MERGED_EXPORT_DIR} -r $MLFLOW_RUN_ID -a model",
-            f"mlflow artifacts log-artifacts -l {adapter} -r $MLFLOW_RUN_ID -a adapter",
         ]
         post_cmd = " && ".join(export_steps)
     elif algorithm == "grpo":

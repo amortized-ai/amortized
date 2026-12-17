@@ -180,7 +180,7 @@ class TestBuildResumeFromFinetuned:
         result = await training_builder.build({"id": "j4", "type": "training"}, config, {})
 
         [post] = result.post_commands
-        set_base, merge, upload_merged, upload_adapter = post.split(" && ")
+        set_base, upload_adapter, merge, upload_merged = post.split(" && ")
         assert merge == (
             f"python3 /amortized/merge_lora.py {tmp_path}"
             " /amortized/work/merged_export/hf_format/final"
@@ -217,10 +217,10 @@ class TestBuildResumeFromFinetuned:
         assert "meta-llama/Llama-3.1-8B" not in post
         assert post.endswith(
             'python3 /amortized/strip_vision_lora.py "$ADAPTER"'
+            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
             ' && python3 /amortized/merge_lora.py "$ADAPTER"'
             " /amortized/work/merged_export/hf_format/final"
             f" && {self._UPLOAD_MERGED}"
-            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
         )
 
     @pytest.mark.asyncio
@@ -236,14 +236,54 @@ class TestBuildResumeFromFinetuned:
         [post] = result.post_commands
         assert post.startswith("python3 -c ")
         assert " /amortized/work/output meta-llama/Llama-3.1-8B && " in post
-        assert (
+        assert post.endswith(
+            " && mlflow artifacts log-artifacts -l /amortized/work/output"
+            " -r $MLFLOW_RUN_ID -a adapter"
             " && python3 /amortized/merge_lora.py /amortized/work/output"
             " /amortized/work/merged_export/hf_format/final"
             f" && {self._UPLOAD_MERGED}"
-            " && mlflow artifacts log-artifacts -l /amortized/work/output"
-            " -r $MLFLOW_RUN_ID -a adapter"
-        ) in post
+        )
         assert "merge_lora.py" in files
+
+    @pytest.mark.asyncio
+    async def test_failed_merge_still_uploads_adapter(self, tmp_path) -> None:
+        """The adapter is uploaded before the merge, so a merge that fails (unsupported
+        architecture, OOM, an all-zero adapter) fails the job without losing the adapter."""
+        import json
+        import subprocess
+        import sys
+
+        output = tmp_path / "output"
+        output.mkdir()
+        (output / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": "x"}))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        calls = tmp_path / "calls.log"
+        (bin_dir / "python3").write_text(
+            "#!/bin/sh\n"
+            f'case "$1" in *merge_lora.py) echo "merge $*" >> {calls}; exit 1;; esac\n'
+            f'exec {sys.executable} "$@"\n'
+        )
+        (bin_dir / "mlflow").write_text(f'#!/bin/sh\necho "mlflow $*" >> {calls}\n')
+        for stub in bin_dir.iterdir():
+            stub.chmod(0o755)
+
+        config = {
+            "algorithm": "lora_sft",
+            "model_name_or_path": "org/base",
+            "data_path": "/data/train.jsonl",
+            "output_dir": str(output),
+        }
+        result = await training_builder.build({"id": "j7", "type": "training"}, config, {})
+        [post] = result.post_commands
+        env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "MLFLOW_RUN_ID": "run-1"}
+        proc = subprocess.run(["sh", "-c", post], env=env)
+
+        assert proc.returncode != 0
+        log = calls.read_text().splitlines()
+        assert log[0] == f"mlflow artifacts log-artifacts -l {output} -r run-1 -a adapter"
+        assert log[1].startswith("merge /amortized/merge_lora.py")
+        assert len(log) == 2  # the merged model is never uploaded
 
     @pytest.mark.asyncio
     async def test_build_without_training_job_id_uses_model_name(self) -> None:
