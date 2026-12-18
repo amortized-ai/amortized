@@ -535,7 +535,7 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 
 class TestMergeLoadArgs:
     """merge_lora.py and strip_vision_lora.py load the base model the way training did:
-    remote code only on opt-in."""
+    remote code only on opt-in, and only the options training-hub's trainer used."""
 
     def test_no_flags_by_default(self) -> None:
         from amortized.jobs.common import merge_lora_load_args
@@ -550,8 +550,25 @@ class TestMergeLoadArgs:
         assert args == f" --trust-remote-code --revision {SHA}"
         assert merge_lora_load_args({"revision": "v1; rm -rf /"}) == " --revision 'v1; rm -rf /'"
 
+    @pytest.mark.parametrize(
+        ("algorithm", "expected"),
+        [
+            # verl loads the base with neither option.
+            ("lora_grpo", ""),
+            ("lora-grpo", ""),
+            # Unsloth uses trust_remote_code but loads the default branch.
+            ("lora_sft", " --trust-remote-code"),
+            ("qlora", " --trust-remote-code"),
+        ],
+    )
+    def test_flags_follow_what_training_used(self, algorithm: str, expected: str) -> None:
+        from amortized.jobs.common import merge_lora_load_args
+
+        config = {"algorithm": algorithm, "trust_remote_code": True, "revision": SHA}
+        assert merge_lora_load_args(config) == expected
+
     @pytest.mark.asyncio
-    async def test_export_passes_the_jobs_loading_options(self) -> None:
+    async def test_lora_sft_export_merges_onto_the_branch_training_loaded(self) -> None:
         config = {
             "algorithm": "lora_sft",
             "model_name_or_path": "org/custom-model",
@@ -564,12 +581,12 @@ class TestMergeLoadArgs:
         [post] = result.post_commands
         assert (
             " && python3 /amortized/merge_lora.py /amortized/work/output"
-            " /amortized/work/merged_export/hf_format/final"
-            f" --trust-remote-code --revision {SHA} && "
+            " /amortized/work/merged_export/hf_format/final --trust-remote-code && "
         ) in post
+        assert "--revision" not in post
 
     @pytest.mark.asyncio
-    async def test_lora_grpo_strip_step_gets_the_loading_options(self) -> None:
+    async def test_lora_grpo_export_loads_the_base_like_verl(self) -> None:
         config = {
             "algorithm": "lora_grpo",
             "model_name_or_path": "org/model",
@@ -580,9 +597,10 @@ class TestMergeLoadArgs:
         result = await training_builder.build({"id": "j8", "type": "training"}, config, {})
 
         [post] = result.post_commands
-        flags = f" --trust-remote-code --revision {SHA}"
-        assert f'python3 /amortized/strip_vision_lora.py "$ADAPTER"{flags} && ' in post
-        assert f"/amortized/work/merged_export/hf_format/final{flags} && " in post
+        assert 'python3 /amortized/strip_vision_lora.py "$ADAPTER" && ' in post
+        assert "/amortized/work/merged_export/hf_format/final && " in post
+        assert "--trust-remote-code" not in post
+        assert "--revision" not in post
 
     @pytest.mark.asyncio
     async def test_adapter_only_parent_merges_with_parents_loading_options(
@@ -605,5 +623,5 @@ class TestMergeLoadArgs:
         )
         assert pre[1] == (
             "python3 /amortized/merge_lora.py /amortized/work/served_model/model"
-            f" /amortized/work/served_model/merged --trust-remote-code --revision {SHA}"
+            " /amortized/work/served_model/merged --trust-remote-code"
         )

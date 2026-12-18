@@ -46,8 +46,14 @@ def text_model_module_names(
     config = AutoConfig.from_pretrained(
         base_id, trust_remote_code=trust_remote_code, revision=revision
     )
+    # from_config doesn't carry the config's revision to the auto_map model-code download, and a
+    # built-in model's constructor rejects code_revision, so pin it only for remote model code.
+    remote = "AutoModelForCausalLM" in (getattr(config, "auto_map", None) or {})
+    code_pin = {"code_revision": revision} if trust_remote_code and revision and remote else {}
     with torch.device("meta"):
-        model = AutoModelForCausalLM.from_config(config, trust_remote_code=trust_remote_code)
+        model = AutoModelForCausalLM.from_config(
+            config, trust_remote_code=trust_remote_code, **code_pin
+        )
     return {name for name, _ in model.named_modules()}
 
 

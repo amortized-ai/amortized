@@ -277,7 +277,18 @@ async def _validate_training_data(
             "algorithm is a required property — provide it (sft, lora_sft, osft, dpo, grpo, "
             "lora_grpo, kto, gkd), or pass the entire config as a single config_json string"
         )
-    if config.get("trust_remote_code") and not _COMMIT_SHA.fullmatch(
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    if ALGO_ALIASES.get(algorithm, algorithm) == "lora_sft" and (
+        str(config.get("revision") or "").strip() or config.get("trust_remote_code")
+    ):
+        # training-hub 0.12.1's lora_sft (Unsloth) loads the default branch whatever the
+        # revision, so a pinned revision can't be honored in training or matched by the export
+        # merge; trust_remote_code needs one (below), so it goes too.
+        errors.append(
+            "lora_sft doesn't support revision or trust_remote_code: training-hub's lora_sft"
+            " loads the model's default branch, so the requested commit wouldn't be used"
+        )
+    elif config.get("trust_remote_code") and not _COMMIT_SHA.fullmatch(
         str(config.get("revision") or "").strip()
     ):
         # Remote code runs inside the training pod, which holds storage and MLflow
@@ -289,7 +300,6 @@ async def _validate_training_data(
             " job runs)"
         )
     errors += _thub_key_errors(config)
-    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
     if algorithm in _GRPO_ALGORITHMS:
         errors += _grpo_config_errors(config, algorithm)
     data_path = config.get("data_path", "")

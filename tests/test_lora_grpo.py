@@ -1033,6 +1033,54 @@ class TestStripVisionLora:
             {"trust_remote_code": True, "revision": "abc"},
         ]
 
+    @pytest.mark.parametrize(
+        ("trust", "revision", "auto_map", "pin"),
+        [
+            (True, "abc", {"AutoModelForCausalLM": "m.C"}, {"code_revision": "abc"}),
+            (False, "abc", {"AutoModelForCausalLM": "m.C"}, {}),
+            (True, None, {"AutoModelForCausalLM": "m.C"}, {}),
+            # A built-in model's constructor rejects code_revision.
+            (True, "abc", None, {}),
+            (True, "abc", {"AutoTokenizer": "t.T"}, {}),
+        ],
+    )
+    def test_remote_model_code_is_pinned_to_the_revision(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        trust: bool,
+        revision: str | None,
+        auto_map: dict[str, str] | None,
+        pin: dict[str, str],
+    ) -> None:
+        import contextlib
+        import sys
+        from types import SimpleNamespace
+
+        calls: dict[str, dict[str, Any]] = {}
+
+        def from_pretrained(base_id: str, **kwargs: Any) -> Any:
+            calls["config"] = kwargs
+            return SimpleNamespace(auto_map=auto_map)
+
+        def from_config(config: Any, **kwargs: Any) -> Any:
+            calls["model"] = kwargs
+            return SimpleNamespace(named_modules=lambda: iter([("lm_head", None)]))
+
+        transformers = SimpleNamespace(
+            AutoConfig=SimpleNamespace(from_pretrained=from_pretrained),
+            AutoModelForCausalLM=SimpleNamespace(from_config=from_config),
+        )
+        torch = SimpleNamespace(device=lambda _: contextlib.nullcontext())
+        monkeypatch.setitem(sys.modules, "transformers", transformers)
+        monkeypatch.setitem(sys.modules, "torch", torch)
+
+        names = self._module().text_model_module_names(
+            "org/m", trust_remote_code=trust, revision=revision
+        )
+        assert names == {"lm_head"}
+        assert calls["config"] == {"trust_remote_code": trust, "revision": revision}
+        assert calls["model"] == {"trust_remote_code": trust, **pin}
+
     def test_main_requires_base_model(self, tmp_path: Path) -> None:
         _write_adapter(tmp_path, _TEXT, [])
         (tmp_path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": None}))

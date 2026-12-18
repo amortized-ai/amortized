@@ -138,14 +138,22 @@ async def validate_training_parent(
 def merge_lora_load_args(config: dict[str, Any]) -> str:
     """merge_lora.py's model-loading flags, from the config of the job that trained the adapter.
 
-    The base model must load the way training loaded it: remote code only when that job
-    explicitly enabled it (the API requires a pinned commit revision for that).
+    The base model must load the way training loaded it. training-hub 0.12.1's lora_grpo (verl)
+    uses neither trust_remote_code nor revision, and lora_sft (Unsloth) uses trust_remote_code
+    but loads the default branch whatever the revision; merging onto another revision would put
+    the adapter on weights it wasn't trained on.
     """
+    from amortized.jobs.training import ALGO_ALIASES  # training imports this module
+
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    algorithm = ALGO_ALIASES.get(algorithm, algorithm)
+    if algorithm == "lora_grpo":
+        return ""
     args = ""
     if config.get("trust_remote_code"):
         args += " --trust-remote-code"
     revision = str(config.get("revision") or "").strip()
-    if revision:
+    if revision and algorithm != "lora_sft":
         args += f" --revision {shlex.quote(revision)}"
     return args
 
