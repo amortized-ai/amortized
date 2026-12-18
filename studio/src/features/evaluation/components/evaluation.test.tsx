@@ -7,6 +7,13 @@ import { EvaluationDetailPanel } from "./evaluation-detail-panel"
 import type { EvaluationGroup, EvaluationEntry } from "@/lib/api-client"
 import type { ModelRecord } from "@/types/api"
 
+// The real hook links only inside the dashboard with its Evaluations page on (eval-hub-link.test.ts);
+// tests choose its answer, null standing for the page being off.
+const hubUrl = vi.hoisted(() => ({ current: null as string | null }))
+vi.mock("@/lib/eval-hub-link", () => ({
+  useEvalHubUrl: () => (link: unknown) => (link ? hubUrl.current : null),
+}))
+
 vi.mock("@/features/models/api/use-models", () => ({
   useModels: () => ({
     data: [
@@ -131,6 +138,45 @@ describe("EvaluationDetailPanel", () => {
     )
     const link = screen.getByTestId("eval-job-link-11111111-2222-3333-4444-555555555555")
     expect(link).toBeInTheDocument()
+  })
+
+  it("links a Hub run to the dashboard's Evaluations page", () => {
+    hubUrl.current = "https://dashboard.example.com/evaluation/amz-alice/results/hub-1"
+    try {
+      const entry = makeEntry({ evalhub: { job_id: "hub-1", tenant: "amz-alice" } })
+      render(
+        <EvaluationDetailPanel group={makeGroup({ evals: [entry] })} open={true} onOpenChange={vi.fn()} />,
+        { wrapper },
+      )
+      const link = screen.getByTestId(`eval-hub-link-${entry.job_id}`)
+      expect(link).toHaveAttribute("href", hubUrl.current)
+      expect(link).toHaveAttribute("target", "_blank")
+    } finally {
+      hubUrl.current = null
+    }
+  })
+
+  it("has no Eval Hub link when the dashboard's Evaluations page is off", () => {
+    const entry = makeEntry({ evalhub: { job_id: "hub-1", tenant: "amz-alice" } })
+    render(
+      <EvaluationDetailPanel group={makeGroup({ evals: [entry] })} open={true} onOpenChange={vi.fn()} />,
+      { wrapper },
+    )
+    expect(screen.queryByTestId(`eval-hub-link-${entry.job_id}`)).toBeNull()
+  })
+
+  it("has no Eval Hub link for runs Hub did not run", () => {
+    hubUrl.current = "https://dashboard.example.com/evaluation/amz-alice/results/hub-1"
+    try {
+      const entry = makeEntry()
+      render(
+        <EvaluationDetailPanel group={makeGroup({ evals: [entry] })} open={true} onOpenChange={vi.fn()} />,
+        { wrapper },
+      )
+      expect(screen.queryByTestId(`eval-hub-link-${entry.job_id}`)).toBeNull()
+    } finally {
+      hubUrl.current = null
+    }
   })
 
   it("shows the dataset info card with a link to the Datasets tab", () => {

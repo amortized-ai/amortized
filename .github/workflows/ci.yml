@@ -131,3 +131,18 @@ jobs:
       #   run: npx playwright install --with-deps chromium
       # - name: Run E2E tests
       #   run: npm run test:e2e
+
+  chart:
+    name: Chart — version check
+    # Published chart versions are never overwritten, so a PR that changes what goes into
+    # the chart (deploy/helm/amortized/ or agents/) must bump its version.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+
+      - name: Fail if the chart changed but its version was not bumped
+        run: scripts/check-chart-version.sh

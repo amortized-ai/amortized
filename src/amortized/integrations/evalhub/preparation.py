@@ -348,6 +348,23 @@ def needs_tokenizer(recipe: dict[str, Any]) -> bool:
     return bool(profile == "lm-eval-completions-v1")
 
 
+def task_primary_metric(config: dict[str, Any]) -> str | None:
+    """A task evaluation's main metric, which Hub turns into the job's score (the RHOAI
+    dashboard's evaluation score) and Amortized's results report as primary: a classifier's
+    accuracy, a single rubric criterion, or the average of two or more. A run that reports no
+    such metric (a criterion without scores) gets no score rather than a stand-in."""
+    from amortized.evaluation.generation import RUBRIC_AVERAGE
+
+    if config.get("eval_mode") == "classification":
+        return "accuracy"
+    names = [
+        str(c["name"]) for c in config.get("rubric") or [] if isinstance(c, dict) and c.get("name")
+    ]
+    if len(names) == 1:
+        return names[0]
+    return RUBRIC_AVERAGE if names else None
+
+
 def hub_request(
     correlation: str,
     job_id: str,
@@ -455,6 +472,12 @@ async def prepare(
             "parameters": parameters,
             "test_data_ref": data_ref,
         }
+        primary = task_primary_metric(config)
+        if primary:
+            selected["primary_score"] = {"metric": primary}
+            # Hub scores a benchmark only against a pass threshold. A task evaluation has no
+            # pass bar: 0 never fails.
+            selected["pass_criteria"] = {"threshold": 0}
     return hub_request(execution["correlation"], job["id"], model, secret, [selected])
 
 

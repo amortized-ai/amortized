@@ -12,9 +12,12 @@ const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const { createProxyMiddleware, responseInterceptor } = require('http-proxy-middleware');
-const { ensureUserStack, getState, markForRetry, setUserProvider, removeUserProvider, getProviderStatus, nsForUser } = require('./provision');
+const {
+  ensureUserStack, getState, markForRetry, setUserProvider, removeUserProvider, getProviderStatus, nsForUser,
+  dashboardAccessPending, ensureDashboardAccess,
+} = require('./provision');
 const { renderSplash } = require('./splash');
-const { resolveUser, identityDebug } = require('./auth');
+const { resolveUser, reviewedUser, identityDebug } = require('./auth');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 // Studio SPA static files (built with base path = EMBED_BASE_PATH) are baked
@@ -70,9 +73,23 @@ app.use(createProxyMiddleware({
 // stash it; downstream handlers read it synchronously.
 app.use((req, _res, next) => {
   resolveUser(req)
-    .then((u) => { req.amortizedUser = u || ''; next(); })
+    .then((u) => {
+      req.amortizedUser = u || '';
+      if (u) grantDashboardAccess(req, u).catch((err) => console.error(`  dashboard access failed: ${err?.message || err}`));
+      next();
+    })
     .catch(() => { req.amortizedUser = ''; next(); });
 });
+
+// Dashboard (Evaluations page) access for the namespace this request is served from, until it
+// is in place. Background, so it never delays the request; provision.js decides whether the
+// request's own token names the user of that namespace. Async so a throw can't reach the
+// identity middleware's catch, which would drop the user for this request.
+async function grantDashboardAccess(req, user) {
+  const ns = nsForUser(user);
+  if (!dashboardAccessPending(ns)) return;
+  await ensureDashboardAccess(ns, await reviewedUser(req));
+}
 
 function currentUser(req) {
   return req.amortizedUser || '';

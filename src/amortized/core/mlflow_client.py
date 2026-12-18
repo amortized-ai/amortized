@@ -166,12 +166,12 @@ class MLflowClient:
                     experiment_id: str = refetch.json()["experiment"]["experiment_id"]
                     return experiment_id
                 create_resp.raise_for_status()
-                experiment_id = create_resp.json()["experiment_id"]
+                experiment_id = str(create_resp.json()["experiment_id"])
                 return experiment_id
 
             resp.raise_for_status()
             exp = resp.json()["experiment"]
-            experiment_id = exp["experiment_id"]
+            experiment_id = str(exp["experiment_id"])
             if exp.get("lifecycle_stage") == "deleted":
                 restore_resp = await client.post(
                     self._url("/api/2.0/mlflow/experiments/restore"),
