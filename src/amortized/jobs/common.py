@@ -142,18 +142,31 @@ def merge_lora_load_args(config: dict[str, Any]) -> str:
     uses neither trust_remote_code nor revision, and lora_sft (Unsloth) uses trust_remote_code
     but loads the default branch whatever the revision; merging onto another revision would put
     the adapter on weights it wasn't trained on.
+
+    A lora_sft job with trust_remote_code can't be merged safely: loading the default branch
+    would run unreviewed remote code, and loading the pinned revision would put the adapter on
+    weights training didn't load. The API rejects such jobs now, but older ones are refused here.
     """
+    from amortized.jobs.base import JobBuildError
     from amortized.jobs.training import ALGO_ALIASES  # training imports this module
 
     algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
     algorithm = ALGO_ALIASES.get(algorithm, algorithm)
     if algorithm == "lora_grpo":
         return ""
+    if algorithm == "lora_sft":
+        if config.get("trust_remote_code"):
+            raise JobBuildError(
+                "can't merge a lora_sft adapter trained with trust_remote_code: training loaded"
+                " the model's default branch, so the merge can't load the same code and weights"
+                " from a pinned revision"
+            )
+        return ""
     args = ""
     if config.get("trust_remote_code"):
         args += " --trust-remote-code"
     revision = str(config.get("revision") or "").strip()
-    if revision and algorithm != "lora_sft":
+    if revision:
         args += f" --revision {shlex.quote(revision)}"
     return args
 

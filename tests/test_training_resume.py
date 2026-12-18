@@ -550,25 +550,35 @@ class TestMergeLoadArgs:
         assert args == f" --trust-remote-code --revision {SHA}"
         assert merge_lora_load_args({"revision": "v1; rm -rf /"}) == " --revision 'v1; rm -rf /'"
 
-    @pytest.mark.parametrize(
-        ("algorithm", "expected"),
-        [
-            # verl loads the base with neither option.
-            ("lora_grpo", ""),
-            ("lora-grpo", ""),
-            # Unsloth uses trust_remote_code but loads the default branch.
-            ("lora_sft", " --trust-remote-code"),
-            ("qlora", " --trust-remote-code"),
-        ],
-    )
-    def test_flags_follow_what_training_used(self, algorithm: str, expected: str) -> None:
+    @pytest.mark.parametrize("algorithm", ["lora_grpo", "lora-grpo"])
+    def test_lora_grpo_loads_like_verl(self, algorithm: str) -> None:
         from amortized.jobs.common import merge_lora_load_args
 
         config = {"algorithm": algorithm, "trust_remote_code": True, "revision": SHA}
-        assert merge_lora_load_args(config) == expected
+        assert merge_lora_load_args(config) == ""
+
+    @pytest.mark.parametrize("algorithm", ["lora_sft", "qlora"])
+    def test_lora_sft_never_pins_a_revision(self, algorithm: str) -> None:
+        from amortized.jobs.common import merge_lora_load_args
+
+        # Unsloth loads the default branch whatever the revision.
+        assert merge_lora_load_args({"algorithm": algorithm, "revision": SHA}) == ""
+
+    @pytest.mark.parametrize("algorithm", ["lora_sft", "qlora"])
+    def test_lora_sft_with_remote_code_is_refused(self, algorithm: str) -> None:
+        from amortized.jobs.base import JobBuildError
+        from amortized.jobs.common import merge_lora_load_args
+
+        # Older runs (the API rejects new ones): the default branch would run unreviewed code,
+        # and the pinned revision isn't the weights training loaded.
+        config = {"algorithm": algorithm, "trust_remote_code": True, "revision": SHA}
+        with pytest.raises(JobBuildError, match="trust_remote_code"):
+            merge_lora_load_args(config)
 
     @pytest.mark.asyncio
-    async def test_lora_sft_export_merges_onto_the_branch_training_loaded(self) -> None:
+    async def test_lora_sft_export_with_remote_code_is_refused(self) -> None:
+        from amortized.jobs.base import JobBuildError
+
         config = {
             "algorithm": "lora_sft",
             "model_name_or_path": "org/custom-model",
@@ -576,14 +586,8 @@ class TestMergeLoadArgs:
             "trust_remote_code": True,
             "revision": SHA,
         }
-        result = await training_builder.build({"id": "j7", "type": "training"}, config, {})
-
-        [post] = result.post_commands
-        assert (
-            " && python3 /amortized/merge_lora.py /amortized/work/output"
-            " /amortized/work/merged_export/hf_format/final --trust-remote-code && "
-        ) in post
-        assert "--revision" not in post
+        with pytest.raises(JobBuildError, match="trust_remote_code"):
+            await training_builder.build({"id": "j7", "type": "training"}, config, {})
 
     @pytest.mark.asyncio
     async def test_lora_grpo_export_loads_the_base_like_verl(self) -> None:
@@ -603,7 +607,7 @@ class TestMergeLoadArgs:
         assert "--revision" not in post
 
     @pytest.mark.asyncio
-    async def test_adapter_only_parent_merges_with_parents_loading_options(
+    async def test_adapter_only_parent_is_checked_with_parents_loading_options(
         self, monkeypatch
     ) -> None:
         from amortized.jobs import common
@@ -618,10 +622,7 @@ class TestMergeLoadArgs:
         monkeypatch.setattr(common, "validate_training_parent", validate)
         monkeypatch.setattr(common, "is_lora_export", AsyncMock(return_value=True))
 
-        _, _, pre = await common.resolve_training_model(
-            {"training_job_id": "p"}, skip_display_name=True
-        )
-        assert pre[1] == (
-            "python3 /amortized/merge_lora.py /amortized/work/served_model/model"
-            " /amortized/work/served_model/merged --trust-remote-code"
-        )
+        from amortized.jobs.base import JobBuildError
+
+        with pytest.raises(JobBuildError, match="trust_remote_code"):
+            await common.resolve_training_model({"training_job_id": "p"}, skip_display_name=True)
