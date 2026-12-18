@@ -104,7 +104,7 @@ Three types have builders. Each maps to one container image and one command.
 
 `upload` is an internal type — it backs the Documents feature and is not something a user submits directly.
 
-Training algorithms are routed to training-hub subcommands by replacing underscores with hyphens: `sft`, `lora_sft`, `osft`, `dpo`, `grpo`, `lora_grpo`, `kto`, `gkd`, `gepa`. Three aliases collapse to `lora_sft`: `lora`, `qlora`, `qlora_sft`. Note that `gepa` is a **prompt optimizer**, not a weight-adaptation method — it rides the same job type because training-hub exposes it the same way.
+Training algorithms are routed to training-hub subcommands by replacing underscores with hyphens: `sft`, `lora_sft`, `osft`, `dpo`, `grpo`, `lora_grpo`, `kto`, `gkd`. Three aliases collapse to `lora_sft`: `lora`, `qlora`, `qlora_sft`. training-hub's `gepa` (a prompt optimizer, not a weight-adaptation method) is not supported: the API rejects `algorithm: gepa`, because several of its params are imported as Python code.
 
 ### 3.2 The jobs table
 
