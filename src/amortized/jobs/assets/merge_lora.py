@@ -23,18 +23,29 @@ naming quirks are auto-detected rather than assumed:
    linear-attention modules only under the composite branch), so it is
    replaced by the exact module list from the checkpoint.
 
-2. save_pretrained may write weights in the hub's checkpoint naming
-   (``model.language_model.*``) instead of the model's own parameter
-   names. The saved shards are re-keyed only when the flattened form
-   matches the merged model's parameters — otherwise they are left
-   untouched, and an unexpected naming fails loudly instead of
-   producing a corrupt checkpoint.
+2. save_pretrained may write weights in the hub's original checkpoint
+   naming instead of the model's own parameter names (transformers
+   reverses its load-time key conversion on save). For the Qwen3.5 text
+   tower (``model.language_model.*`` saved for a flat model) the shards
+   are re-keyed to the flat names vLLM expects. Any other naming
+   (e.g. Gemma 3's ``language_model.model.*`` / ``vision_tower.*``) is
+   kept as written once a reload through from_pretrained shows no
+   missing, unexpected or mismatched keys; otherwise the merge fails
+   loudly instead of producing a corrupt checkpoint.
 
-Usage: python3 merge_lora.py <adapter_dir> <out_dir>
+DoRA adapters (use_dora) carry a per-module lora_magnitude_vector next
+to lora_A/lora_B; it is remapped the same way, and use_dora stays in the
+adapter config so peft applies it in the merge.
+
+Usage: python3 merge_lora.py <adapter_dir> <out_dir> [--trust-remote-code] [--revision REV]
+
+--trust-remote-code and --revision are passed to every load of the base
+model; set them only when the training job explicitly allowed them.
 """
 
 from __future__ import annotations
 
+import argparse
 import glob
 import json
 import os
@@ -42,20 +53,34 @@ import shutil
 import sys
 import tempfile
 
+# Per-module tensor names a (DoRA) LoRA adapter saves.
+_ADAPTER_SUFFIXES = (".lora_A.weight", ".lora_B.weight", ".lora_magnitude_vector")
+
 
 def main() -> int:
-    adapter_dir, out_dir = sys.argv[1], sys.argv[2]
+    parser = argparse.ArgumentParser(description="Merge a PEFT LoRA adapter into its base model.")
+    parser.add_argument("adapter_dir")
+    parser.add_argument("out_dir")
+    parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--revision", default=None)
+    args = parser.parse_args()
+    adapter_dir, out_dir = args.adapter_dir, args.out_dir
+    load_kwargs = {"trust_remote_code": args.trust_remote_code}
+
+    import gc
 
     import torch
     from peft import PeftModel
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM
 
     # The base model id lives in the adapter config — the model the
     # training job actually fine-tuned on top of.
     base_id = _base_model_id(adapter_dir)
 
     dtype = torch.bfloat16
-    model = AutoModelForCausalLM.from_pretrained(base_id, dtype=dtype)
+    model = AutoModelForCausalLM.from_pretrained(
+        base_id, dtype=dtype, revision=args.revision, **load_kwargs
+    )
 
     patched = _patched_adapter(adapter_dir, model, dtype)
     try:
@@ -63,17 +88,13 @@ def main() -> int:
         merged = pm.merge_and_unload()
         param_names = {n for n, _ in merged.named_parameters(remove_duplicate=False)}
         merged.save_pretrained(out_dir)
-        _rekey_checkpoint(out_dir, param_names)
     finally:
         shutil.rmtree(patched, ignore_errors=True)
-
-    # Tokenizer: the adapter dir carries the training-time tokenizer
-    # (chat template included); fall back to the base model's.
-    try:
-        tokenizer = AutoTokenizer.from_pretrained(adapter_dir)
-    except Exception:
-        tokenizer = AutoTokenizer.from_pretrained(base_id)
-    tokenizer.save_pretrained(out_dir)
+    # _rekey_checkpoint may reload the checkpoint; don't hold two copies.
+    del model, pm, merged
+    gc.collect()
+    _rekey_checkpoint(out_dir, param_names, dtype, load_kwargs)
+    _save_processing_class(adapter_dir, base_id, out_dir, args.revision, load_kwargs)
 
     print(f"merged adapter {adapter_dir} into {base_id} -> {out_dir}")
     return 0
@@ -100,7 +121,7 @@ def _patched_adapter(adapter_dir: str, model, dtype) -> str:
     targets: set[str] = set()
     flattened = 0
     for key, tensor in tensors.items():
-        for suffix in (".lora_A.weight", ".lora_B.weight"):
+        for suffix in _ADAPTER_SUFFIXES:
             if not key.endswith(suffix):
                 continue
             target = key[: -len(suffix)].removeprefix("base_model.model.")
@@ -118,7 +139,9 @@ def _patched_adapter(adapter_dir: str, model, dtype) -> str:
             remapped[f"base_model.model.{target}{suffix}"] = tensor.to(dtype)
             break
         else:
-            raise SystemExit(f"unexpected adapter tensor (not lora_A/lora_B): {key}")
+            raise SystemExit(
+                f"unexpected adapter tensor (not lora_A/lora_B/lora_magnitude_vector): {key}"
+            )
 
     # LoRA initializes B at zero; if every B is still zero the merge is
     # a no-op and something went wrong upstream (e.g. an untrained export).
@@ -148,15 +171,16 @@ def _patched_adapter(adapter_dir: str, model, dtype) -> str:
     return patched
 
 
-def _rekey_checkpoint(out_dir: str, param_names: set[str]) -> None:
-    """Make the saved weights match the model's own parameter names.
+def _rekey_checkpoint(out_dir: str, param_names: set[str], dtype, load_kwargs: dict) -> None:
+    """Make sure the saved weights load back as the merged model.
 
     Some families (the Qwen3.5 text tower is the known case) are saved
     in the hub's composite checkpoint naming (model.language_model.*)
-    while vLLM expects the flat parameter names. The shards are
-    re-keyed only when the flattened form matches the merged model's
-    parameters; anything else fails loudly rather than corrupting the
-    checkpoint.
+    while vLLM expects the flat parameter names; those shards are
+    re-keyed. Other families are saved in their hub naming, which
+    from_pretrained and vLLM load as-is (Gemma 3: language_model.model.*,
+    vision_tower.*); that is checked by reloading the checkpoint, and a
+    checkpoint that doesn't load cleanly fails loudly.
     """
     from safetensors import safe_open
     from safetensors.torch import save_file
@@ -178,10 +202,9 @@ def _rekey_checkpoint(out_dir: str, param_names: set[str]) -> None:
         print(f"checkpoint keys already match parameter names ({len(all_keys)} tensors)")
         return
     if not {flatten(k) for k in all_keys} <= param_names:
-        raise SystemExit(
-            "saved checkpoint naming matches neither the merged model's parameter"
-            " names nor the flattened text-tower form — refusing to rekey"
-        )
+        del shards
+        _check_reload(out_dir, dtype, load_kwargs)
+        return
     for shard, tensors in shards:
         save_file({flatten(k): v for k, v in tensors.items()}, shard)
     index_path = f"{out_dir}/model.safetensors.index.json"
@@ -194,15 +217,50 @@ def _rekey_checkpoint(out_dir: str, param_names: set[str]) -> None:
     print(f"rekeyed checkpoint shards in {out_dir} to flat parameter names")
 
 
+def _check_reload(out_dir: str, dtype, load_kwargs: dict) -> None:
+    """Fail unless from_pretrained loads every saved tensor into a model parameter."""
+    from transformers import AutoModelForCausalLM
+
+    _, info = AutoModelForCausalLM.from_pretrained(
+        out_dir, dtype=dtype, output_loading_info=True, **load_kwargs
+    )
+    problems = {k: v for k, v in info.items() if k != "error_msgs" and v}
+    if problems or info.get("error_msgs"):
+        raise SystemExit(
+            f"saved checkpoint in {out_dir} does not load back cleanly"
+            f" (in the hub naming transformers wrote): {problems or info['error_msgs']}"
+        )
+    print(f"checkpoint saved in the hub naming; reload is clean ({out_dir})")
+
+
+def _save_processing_class(
+    adapter_dir: str, base_id: str, out_dir: str, revision: str | None, load_kwargs: dict
+) -> None:
+    """Save the processor (multimodal models such as Gemma 3) or the tokenizer.
+
+    The adapter dir carries the training-time files (chat template
+    included); the base model's are the fallback. vLLM needs the
+    processor config to serve a multimodal architecture, even for text.
+    """
+    from transformers import AutoProcessor, AutoTokenizer
+
+    for loader in (AutoProcessor, AutoTokenizer):
+        for source, rev in ((adapter_dir, None), (base_id, revision)):
+            try:
+                loader.from_pretrained(source, revision=rev, **load_kwargs).save_pretrained(out_dir)
+                return
+            except Exception as e:
+                print(f"could not load {loader.__name__} from {source}: {e}")
+    raise SystemExit(f"no tokenizer found in {adapter_dir} or {base_id}")
+
+
 def _base_model_id(adapter_dir: str) -> str:
     with open(f"{adapter_dir}/adapter_config.json") as f:
         config = json.load(f)
     # A null base (verl's lora_adapter export) must not become the string "None".
     base = str(config.get("base_model_name_or_path") or "").strip()
     if not base:
-        raise SystemExit(
-            f"adapter_config.json in {adapter_dir} has no base_model_name_or_path"
-        )
+        raise SystemExit(f"adapter_config.json in {adapter_dir} has no base_model_name_or_path")
     return base
 
 

@@ -12,6 +12,7 @@ from amortized.backends import Resources
 from amortized.core.mlflow_client import MLflowClient
 from amortized.jobs.base import JobBuildResult
 from amortized.jobs.common import (
+    merge_lora_load_args,
     resolve_training_model,
     set_mlflow_run_tag,
     training_display_name,
@@ -363,7 +364,8 @@ async def build(
         # merge_lora.py can't load, OOM, an adapter that learned nothing) still keeps it.
         export_steps += [
             f"mlflow artifacts log-artifacts -l {adapter} -r $MLFLOW_RUN_ID -a adapter",
-            f"python3 /amortized/merge_lora.py {adapter} {_MERGED_EXPORT_DIR}/hf_format/final",
+            f"python3 /amortized/merge_lora.py {adapter} {_MERGED_EXPORT_DIR}/hf_format/final"
+            + merge_lora_load_args(config),
             f"mlflow artifacts log-artifacts -l {_MERGED_EXPORT_DIR} -r $MLFLOW_RUN_ID -a model",
         ]
         post_cmd = " && ".join(export_steps)

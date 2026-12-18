@@ -1,5 +1,6 @@
 """Tests for training resume (training_job_id) and check_model_source."""
 
+import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -527,3 +528,65 @@ class TestOnSuccessResumeName:
             await training_builder.on_success(job, "child-run-1")
 
         assert registered
+
+
+SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+class TestMergeLoadArgs:
+    """merge_lora.py loads the base model the way training did: remote code only on opt-in."""
+
+    def test_no_flags_by_default(self) -> None:
+        from amortized.jobs.common import merge_lora_load_args
+
+        assert merge_lora_load_args({}) == ""
+        assert merge_lora_load_args({"trust_remote_code": False, "revision": " "}) == ""
+
+    def test_flags_from_config(self) -> None:
+        from amortized.jobs.common import merge_lora_load_args
+
+        args = merge_lora_load_args({"trust_remote_code": True, "revision": SHA})
+        assert args == f" --trust-remote-code --revision {SHA}"
+        assert merge_lora_load_args({"revision": "v1; rm -rf /"}) == " --revision 'v1; rm -rf /'"
+
+    @pytest.mark.asyncio
+    async def test_export_passes_the_jobs_loading_options(self) -> None:
+        config = {
+            "algorithm": "lora_sft",
+            "model_name_or_path": "org/custom-model",
+            "data_path": "/data/train.jsonl",
+            "trust_remote_code": True,
+            "revision": SHA,
+        }
+        result = await training_builder.build({"id": "j7", "type": "training"}, config, {})
+
+        [post] = result.post_commands
+        assert (
+            " && python3 /amortized/merge_lora.py /amortized/work/output"
+            " /amortized/work/merged_export/hf_format/final"
+            f" --trust-remote-code --revision {SHA} && "
+        ) in post
+
+    @pytest.mark.asyncio
+    async def test_adapter_only_parent_merges_with_parents_loading_options(
+        self, monkeypatch
+    ) -> None:
+        from amortized.jobs import common
+
+        parent = {
+            "id": "p",
+            "config": json.dumps(
+                {"algorithm": "lora_sft", "trust_remote_code": True, "revision": SHA}
+            ),
+        }
+        validate = AsyncMock(return_value=(parent, "r"))
+        monkeypatch.setattr(common, "validate_training_parent", validate)
+        monkeypatch.setattr(common, "is_lora_export", AsyncMock(return_value=True))
+
+        _, _, pre = await common.resolve_training_model(
+            {"training_job_id": "p"}, skip_display_name=True
+        )
+        assert pre[1] == (
+            "python3 /amortized/merge_lora.py /amortized/work/served_model/model"
+            f" /amortized/work/served_model/merged --trust-remote-code --revision {SHA}"
+        )

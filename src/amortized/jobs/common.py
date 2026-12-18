@@ -135,6 +135,31 @@ async def validate_training_parent(
     return parent, run_id
 
 
+def merge_lora_load_args(config: dict[str, Any]) -> str:
+    """merge_lora.py's model-loading flags, from the config of the job that trained the adapter.
+
+    The base model must load the way training loaded it: remote code only when that job
+    explicitly enabled it (the API requires a pinned commit revision for that).
+    """
+    args = ""
+    if config.get("trust_remote_code"):
+        args += " --trust-remote-code"
+    revision = str(config.get("revision") or "").strip()
+    if revision:
+        args += f" --revision {shlex.quote(revision)}"
+    return args
+
+
+def _job_config(job: dict[str, Any]) -> dict[str, Any]:
+    config = job.get("config") or {}
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except ValueError:
+            return {}
+    return config if isinstance(config, dict) else {}
+
+
 async def resolve_training_model(
     config: dict[str, Any],
     *,
@@ -169,7 +194,8 @@ async def resolve_training_model(
             f"mlflow artifacts download -r {shlex.quote(run_id)} -a model"
             f" -d {shlex.quote(local_dir)}",
             "python3 /amortized/merge_lora.py"
-            f" {shlex.quote(local_dir)}/model {shlex.quote(local_dir)}/merged",
+            f" {shlex.quote(local_dir)}/model {shlex.quote(local_dir)}/merged"
+            + merge_lora_load_args(_job_config(parent)),
             f"python3 /amortized/patch_model_config.py {shlex.quote(local_dir)}/merged",
         ]
         model_path = f"{local_dir}/merged"
