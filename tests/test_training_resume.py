@@ -534,7 +534,8 @@ SHA = "0123456789abcdef0123456789abcdef01234567"
 
 
 class TestMergeLoadArgs:
-    """merge_lora.py loads the base model the way training did: remote code only on opt-in."""
+    """merge_lora.py and strip_vision_lora.py load the base model the way training did:
+    remote code only on opt-in."""
 
     def test_no_flags_by_default(self) -> None:
         from amortized.jobs.common import merge_lora_load_args
@@ -566,6 +567,22 @@ class TestMergeLoadArgs:
             " /amortized/work/merged_export/hf_format/final"
             f" --trust-remote-code --revision {SHA} && "
         ) in post
+
+    @pytest.mark.asyncio
+    async def test_lora_grpo_strip_step_gets_the_loading_options(self) -> None:
+        config = {
+            "algorithm": "lora_grpo",
+            "model_name_or_path": "org/model",
+            "data_path": "org/ds",
+            "trust_remote_code": True,
+            "revision": SHA,
+        }
+        result = await training_builder.build({"id": "j8", "type": "training"}, config, {})
+
+        [post] = result.post_commands
+        flags = f" --trust-remote-code --revision {SHA}"
+        assert f'python3 /amortized/strip_vision_lora.py "$ADAPTER"{flags} && ' in post
+        assert f"/amortized/work/merged_export/hf_format/final{flags} && " in post
 
     @pytest.mark.asyncio
     async def test_adapter_only_parent_merges_with_parents_loading_options(

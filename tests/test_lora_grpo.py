@@ -1003,7 +1003,7 @@ class TestStripVisionLora:
         module = self._module()
         loaded: list[str] = []
 
-        def fake_names(base_id: str) -> set[str]:
+        def fake_names(base_id: str, **_: object) -> set[str]:
             loaded.append(base_id)
             return _TEXT_MODULES
 
@@ -1012,6 +1012,26 @@ class TestStripVisionLora:
 
         assert module.main(str(tmp_path)) == len(_VISION)
         assert loaded == ["Qwen/Qwen3.5-2B"]
+
+    def test_main_passes_loading_options(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._module()
+        seen: list[dict] = []
+
+        def fake_names(base_id: str, **kwargs: object) -> set[str]:
+            seen.append(kwargs)
+            return _TEXT_MODULES
+
+        monkeypatch.setattr(module, "text_model_module_names", fake_names)
+        _write_adapter(tmp_path, _TEXT, [])
+
+        module.main(str(tmp_path))
+        module.main(str(tmp_path), trust_remote_code=True, revision="abc")
+        assert seen == [
+            {"trust_remote_code": False, "revision": None},
+            {"trust_remote_code": True, "revision": "abc"},
+        ]
 
     def test_main_requires_base_model(self, tmp_path: Path) -> None:
         _write_adapter(tmp_path, _TEXT, [])

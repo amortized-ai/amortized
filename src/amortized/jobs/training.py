@@ -359,7 +359,9 @@ async def build(
             assets_dir = os.path.join(os.path.dirname(__file__), "assets")
             with open(os.path.join(assets_dir, "strip_vision_lora.py")) as f:
                 config_files["strip_vision_lora.py"] = f.read()
-            export_steps.append(f"python3 /amortized/strip_vision_lora.py {adapter}")
+            export_steps.append(
+                f"python3 /amortized/strip_vision_lora.py {adapter}" + merge_lora_load_args(config)
+            )
         # The adapter is uploaded before the merge, so a failed merge (an architecture
         # merge_lora.py can't load, OOM, an adapter that learned nothing) still keeps it.
         export_steps += [

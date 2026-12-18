@@ -20,27 +20,34 @@ The adapter file is rewritten at the byte level (safetensors is an 8-byte little
 length, a JSON header and the raw tensor bytes), so the kept tensors stay bit-identical and the
 rewrite itself needs no tensor library.
 
-Usage: python3 strip_vision_lora.py <adapter_dir>
+Usage: python3 strip_vision_lora.py <adapter_dir> [--trust-remote-code] [--revision REV]
+
+--trust-remote-code and --revision are passed to the base model's config load, as in
+merge_lora.py; set them only when the training job explicitly allowed them.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import struct
-import sys
 
 _LORA_SUFFIXES = (".lora_A.weight", ".lora_B.weight")
 
 
-def text_model_module_names(base_id: str) -> set[str]:
+def text_model_module_names(
+    base_id: str, trust_remote_code: bool = False, revision: str | None = None
+) -> set[str]:
     """Module names of ``base_id`` as merge_lora.py loads it (AutoModelForCausalLM)."""
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM
 
-    config = AutoConfig.from_pretrained(base_id)
+    config = AutoConfig.from_pretrained(
+        base_id, trust_remote_code=trust_remote_code, revision=revision
+    )
     with torch.device("meta"):
-        model = AutoModelForCausalLM.from_config(config)
+        model = AutoModelForCausalLM.from_config(config, trust_remote_code=trust_remote_code)
     return {name for name, _ in model.named_modules()}
 
 
@@ -134,15 +141,19 @@ def strip(adapter_dir: str, module_names: set[str]) -> int:
     return len(unknown)
 
 
-def main(adapter_dir: str) -> int:
+def main(adapter_dir: str, trust_remote_code: bool = False, revision: str | None = None) -> int:
     with open(os.path.join(adapter_dir, "adapter_config.json")) as f:
         base_id = str(json.load(f).get("base_model_name_or_path") or "").strip()
     if not base_id:
         raise SystemExit(f"strip_vision_lora: no base_model_name_or_path in {adapter_dir}")
-    return strip(adapter_dir, text_model_module_names(base_id))
+    names = text_model_module_names(base_id, trust_remote_code=trust_remote_code, revision=revision)
+    return strip(adapter_dir, names)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit(__doc__)
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description="Drop LoRA tensors the text model can't apply.")
+    parser.add_argument("adapter_dir")
+    parser.add_argument("--trust-remote-code", action="store_true")
+    parser.add_argument("--revision", default=None)
+    args = parser.parse_args()
+    main(args.adapter_dir, args.trust_remote_code, args.revision)
