@@ -277,6 +277,16 @@ class TestRetryIsAdmitted:
         assert resp.json()["code"] == "model_check_failed"
         assert seen and seen[0]["job_type"] == "eval"
 
+    @pytest.mark.asyncio
+    async def test_retry_card_is_model_checked(self, client, monkeypatch) -> None:
+        job_id = await self._failed_eval(client)
+        dead = CheckResult("judge", "gpt-judge", "http://judge:8000/v1", FAILED, "unreachable")
+        seen = _stub_report(monkeypatch, CheckReport(results=[dead]))
+        resp = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert resp.status_code == 422
+        assert resp.json()["code"] == "model_check_failed"
+        assert seen and seen[0]["job_type"] == "eval"
+
 
 class TestConnectionScoping:
     @pytest.mark.asyncio

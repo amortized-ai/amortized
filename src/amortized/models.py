@@ -496,6 +496,11 @@ class ValidatedJobConfig(BaseModel):
     # Model-liveness results for the endpoints this job will call. Definite failures are
     # rejected before a card exists, so these are passed or unverified (shown as warnings).
     model_checks: list[ModelCheckResult] = Field(default_factory=list)
+    # Set by validate_retry_job: the failed or cancelled job to retry and the overrides `config`
+    # was cloned with. The card's Confirm sends these to that job's retry endpoint, which clones
+    # the same stored config again, so the job gets the config the card showed.
+    retry_of: str = ""
+    retry_overrides: dict[str, Any] = Field(default_factory=dict)
 
 
 class RecipeSummary(BaseModel):
@@ -958,9 +963,16 @@ class EvalJobConfig(BaseModel):
     def check_rubric_names_unique(self) -> "EvalJobConfig":
         """The judge's scores are keyed by criterion name, so two criteria with one name
         would share a single score."""
+        from amortized.evaluation.generation import RUBRIC_AVERAGE
+
         names = [r.name for r in self.rubric]
         if len(names) != len(set(names)):
             raise ValueError("rubric criterion names must be unique")
+        if RUBRIC_AVERAGE in names:
+            raise ValueError(
+                f"'{RUBRIC_AVERAGE}' is reserved for the average of the rubric's criteria;"
+                " name the criterion something else"
+            )
         return self
 
     @model_validator(mode="after")

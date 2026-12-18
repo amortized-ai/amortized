@@ -27,6 +27,7 @@ import {
   getHealth,
   getConfig,
   getJobLogs,
+  getEvalResults,
   searchMlflowRuns,
   getMlflowGatewayRoutes,
   shouldKeepSessionOnError,
@@ -315,5 +316,25 @@ describe("sendOpenCodeMessage — idempotent events", () => {
     expect(messageBodies).toHaveLength(2)
     expect(new Set(messageBodies.map((m) => m.url)).size).toBe(1)
     expect(messageBodies.map((m) => m.body.event_id)).toEqual(["confirmation_blocked:m1", "confirmation_blocked:m1"])
+  })
+})
+
+describe("getEvalResults", () => {
+  const hub = { job_id: "hub-1", tenant: "amz-alice" }
+
+  it("keeps the Hub link of a job that reported no results", async () => {
+    mockFetch.mockReturnValue(jsonResponse({ job_id: "eval-1", results: null, evalhub: hub }))
+    expect(await getEvalResults("eval-1")).toEqual({ results: null, evalhub: hub })
+  })
+
+  it("returns results and link side by side", async () => {
+    const results = { num_records: 3, num_skipped: 0 }
+    mockFetch.mockReturnValue(jsonResponse({ job_id: "eval-1", results, evalhub: hub }))
+    expect(await getEvalResults("eval-1")).toEqual({ results, evalhub: hub })
+  })
+
+  it("has no link for a job Eval Hub didn't run", async () => {
+    mockFetch.mockReturnValue(jsonResponse({ job_id: "eval-1", results: null, message: "not yet" }))
+    expect(await getEvalResults("eval-1")).toEqual({ results: null, evalhub: null })
   })
 })

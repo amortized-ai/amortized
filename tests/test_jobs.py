@@ -377,11 +377,64 @@ class TestUpstreamDependencyPrecondition:
                 "UPDATE jobs SET status = 'failed', parent_job_id = 'legacy-sdg' WHERE id = $1",
                 job_id,
             )
+        card = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert card.status_code == 200, card.text
+        assert card.json()["job_type"] == "training"
+        assert card.json()["parent_job_id"] == ""
         resp = await client.post(f"/api/v1/jobs/{job_id}/retry")
         assert resp.status_code == 201, resp.text
         new_job = resp.json()
         assert new_job["config"]["data_run_id"] == "d" * 32
         assert not new_job.get("parent_job_id")
+        assert new_job["config"] == card.json()["config"]
+
+    async def _seed_failed_training_resuming_from(
+        self, client: httpx.AsyncClient, training_job_id: str
+    ) -> str:
+        job_id = (await _create_training(client)).json()["id"]
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE jobs SET status = 'failed', request_config = request_config || $2::jsonb"
+                " WHERE id = $1",
+                job_id,
+                json.dumps({"training_job_id": training_job_id}),
+            )
+        return job_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("suffix", ["retry", "retry/validate"])
+    async def test_retry_training_checks_model_source(
+        self, client: httpx.AsyncClient, suffix: str
+    ) -> None:
+        # A retry runs the model-source check create_training_job runs: training_job_id must
+        # name a succeeded training job (the dependency gate alone doesn't check the type).
+        sdg_id = (await _create_sdg(client)).json()["id"]
+        job_id = await self._seed_failed_training_resuming_from(client, sdg_id)
+        resp = await client.post(f"/api/v1/jobs/{job_id}/{suffix}")
+        assert resp.status_code == 422, resp.text
+        assert "must be 'training'" in resp.text
+
+    @pytest.mark.asyncio
+    async def test_retry_training_card_shows_model_source_warnings(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        source_id = (await _create_training(client)).json()["id"]
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute(
+                "UPDATE jobs SET status = 'succeeded', mlflow_run_id = 'run-1',"
+                " config = config || '{\"algorithm\": \"lora_sft\"}'::jsonb WHERE id = $1",
+                source_id,
+            )
+        job_id = await self._seed_failed_training_resuming_from(client, source_id)
+        card = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert card.status_code == 200, card.text
+        warnings = " ".join(card.json()["warnings"])
+        assert "LoRA" in warnings
+        assert "training_job_id takes precedence" in warnings
 
     @pytest.mark.asyncio
     async def test_validate_eval_rejects_unsucceeded_dataset_parent(
@@ -832,6 +885,31 @@ class TestGRPORowCount:
         resp = await client.post(VALIDATE_TRAINING, json=body)
         assert resp.status_code == 200, resp.text
         assert resp.json()["warnings"] == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("data_path", ["", "/d.jsonl"])
+    async def test_retry_card_shows_the_dataset_warnings_a_new_card_shows(
+        self, client: httpx.AsyncClient, serve_rows: Callable[[int], None], data_path: str
+    ) -> None:
+        # n_train 500 > 103 rows, and 39 of them skipped each epoch at 64: an unchanged retry
+        # warns as the original job's card did, and likewise not with a data_path.
+        serve_rows(103)
+        body: dict[str, object] = {**GRPO_BODY, "prompt_batch_size": 64, "n_train": 500}
+        if data_path:
+            body["data_path"] = data_path
+        fresh = await client.post(VALIDATE_TRAINING, json=body)
+        assert fresh.status_code == 200, fresh.text
+        created = await client.post(CREATE_TRAINING, json=body)
+        assert created.status_code == 201, created.text
+        job_id = created.json()["id"]
+        import amortized.db.connection as _db_conn
+
+        async with _db_conn._pool.acquire() as conn:
+            await conn.execute("UPDATE jobs SET status = 'failed' WHERE id = $1", job_id)
+        card = await client.post(f"/api/v1/jobs/{job_id}/retry/validate")
+        assert card.status_code == 200, card.text
+        assert card.json()["warnings"] == fresh.json()["warnings"]
+        assert len(card.json()["warnings"]) == (0 if data_path else 2)
 
 
 TOOL_CALL_ROW = {

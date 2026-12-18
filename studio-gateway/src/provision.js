@@ -30,7 +30,8 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const k8s = require('@kubernetes/client-node');
 const {
-  userValues, residualObjects, mortyName, MODEL_KEY_SECRET, HUB_ENABLED, MINIO_ROOT_SECRET,
+  userValues, residualObjects, ownerEvalHubAccess, mortyName, MODEL_KEY_SECRET, HUB_ENABLED,
+  MINIO_ROOT_SECRET,
 } = require('./manifests');
 
 const execFileP = promisify(execFile);
@@ -896,6 +897,44 @@ function getState(user) {
   return { ns, state: entry ? entry.state : 'unprovisioned', error: entry?.error || null, providers: SUPPORTED_PROVIDERS };
 }
 
+// Read access for the dashboard's Evaluations page (manifests.js ownerEvalHubAccess), per
+// namespace: { done, inFlight, nextAttempt }. Granted only to a name Kubernetes returned for the
+// request's own token, and only in the namespace that name maps to. The standalone Route's
+// oauth-proxy forwards no token, and its user header holds only the part before "@", which can
+// map to a second namespace; such requests never grant. Not part of provisioning, so a user who
+// first came through the standalone Route, or a failed apply, is granted on a later dashboard
+// request.
+const dashboardAccess = new Map();
+const DASHBOARD_ACCESS_RETRY_MS = 30_000;
+
+// Cheap, synchronous check so most requests skip the TokenReview.
+function dashboardAccessPending(ns) {
+  if (!HUB_ENABLED || stacks.get(ns)?.state !== 'ready') return false;
+  const access = dashboardAccess.get(ns);
+  return !access || (!access.done && !access.inFlight && Date.now() >= access.nextAttempt);
+}
+
+async function ensureDashboardAccess(ns, reviewedUser) {
+  if (!reviewedUser || nsForUser(reviewedUser) !== ns || !dashboardAccessPending(ns)) return false;
+  const access = dashboardAccess.get(ns) || { done: false, inFlight: null, nextAttempt: 0 };
+  dashboardAccess.set(ns, access);
+  // .finally() always runs after this assignment, so inFlight can't be left set.
+  access.inFlight = applyDashboardAccess(ns, reviewedUser, access).finally(() => { access.inFlight = null; });
+  return access.inFlight;
+}
+
+async function applyDashboardAccess(ns, user, access) {
+  try {
+    for (const obj of ownerEvalHubAccess(ns, user)) await applyObject(obj);
+    access.done = true;
+    return true;
+  } catch (err) {
+    access.nextAttempt = Date.now() + DASHBOARD_ACCESS_RETRY_MS;
+    console.error(`  dashboard access for ${ns} failed (Evaluations page only, retried later): ${err.message}`);
+    return false;
+  }
+}
+
 function markForRetry(user) {
   const ns = nsForUser(user);
   const entry = stacks.get(ns);
@@ -1099,4 +1138,7 @@ async function getProviderStatus(user) {
   return { ns, supported: SUPPORTED_PROVIDERS, configured: Object.keys(providers) };
 }
 
-module.exports = { ensureUserStack, getState, markForRetry, setUserProvider, removeUserProvider, getProviderStatus, nsForUser };
+module.exports = {
+  ensureUserStack, getState, markForRetry, setUserProvider, removeUserProvider, getProviderStatus, nsForUser,
+  dashboardAccessPending, ensureDashboardAccess,
+};

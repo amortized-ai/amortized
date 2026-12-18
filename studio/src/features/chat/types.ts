@@ -48,6 +48,9 @@ export interface ProposedAction {
   // Model-liveness results for the endpoints the job will call. Definite failures never
   // reach a card, so these are passed or unverified; unverified ones render as warnings.
   modelChecks?: ModelCheckResult[]
+  // Set on a retry card (validate_retry_job): Confirm posts these overrides to `endpoint`, the
+  // retried job's retry endpoint, which clones the same config the card shows.
+  retryOverrides?: Record<string, unknown>
 }
 
 // A confirmed card whose job creation the server rejected (e.g. the model check). Kept on the message
