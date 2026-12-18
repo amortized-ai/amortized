@@ -241,10 +241,16 @@ def _save_processing_class(
     The adapter dir carries the training-time files (chat template
     included); the base model's are the fallback. vLLM needs the
     processor config to serve a multimodal architecture, even for text.
+    A checkpoint saved text-only (Qwen3.5 loads as Qwen3_5ForCausalLM)
+    gets just the tokenizer: with a processor next to a text config,
+    verl takes the vision rope path and fails on the missing vision_config.
     """
     from transformers import AutoProcessor, AutoTokenizer
 
-    for loader in (AutoProcessor, AutoTokenizer):
+    with open(f"{out_dir}/config.json") as f:
+        multimodal = "vision_config" in json.load(f)
+    loaders = (AutoProcessor, AutoTokenizer) if multimodal else (AutoTokenizer,)
+    for loader in loaders:
         for source, rev in ((adapter_dir, None), (base_id, revision)):
             try:
                 loader.from_pretrained(source, revision=rev, **load_kwargs).save_pretrained(out_dir)

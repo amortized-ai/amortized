@@ -212,6 +212,45 @@ class TestGRPOBuild:
         with pytest.raises(SystemExit, match="no base_model_name_or_path"):
             _asset(ASSETS / "merge_lora.py")._base_model_id(str(tmp_path))
 
+    @pytest.mark.parametrize(
+        ("config", "tried"),
+        [
+            # Gemma 3 keeps its vision config: vLLM needs the processor to serve it.
+            ({"vision_config": {}}, ["AutoProcessor"]),
+            # Qwen3.5 saves text-only; a processor would send verl down the vision rope path.
+            ({"architectures": ["Qwen3_5ForCausalLM"]}, ["AutoTokenizer"]),
+        ],
+    )
+    def test_merge_lora_saves_processor_only_for_multimodal_checkpoints(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        config: dict[str, Any],
+        tried: list[str],
+    ) -> None:
+        import sys
+        from types import SimpleNamespace
+
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        loaded: list[str] = []
+
+        def loader(name: str) -> SimpleNamespace:
+            def from_pretrained(source: str, **_: Any) -> SimpleNamespace:
+                loaded.append(name)
+                return SimpleNamespace(save_pretrained=lambda out: None)
+
+            return SimpleNamespace(from_pretrained=from_pretrained)
+
+        transformers = SimpleNamespace(
+            AutoProcessor=loader("AutoProcessor"), AutoTokenizer=loader("AutoTokenizer")
+        )
+        monkeypatch.setitem(sys.modules, "transformers", transformers)
+
+        _asset(ASSETS / "merge_lora.py")._save_processing_class(
+            "/adapter", "org/base", str(tmp_path), None, {}
+        )
+        assert loaded == tried
+
     @pytest.mark.asyncio
     async def test_math_hf_dataset_id_is_converted(self) -> None:
         # training-hub's math prep only opens local files, so an HF ID goes through the asset.
