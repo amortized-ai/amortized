@@ -292,6 +292,10 @@ async def _validate_training_data(
         )
     errors += _thub_key_errors(config)
     algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    if algorithm.lower() in _UNSUPPORTED_ALGORITHMS:
+        # `thub gepa` imports several params as dotted module paths (evaluator, adapter, ...);
+        # amortized doesn't support gepa, so reject it rather than track its keys.
+        errors.append(f"algorithm {algorithm} is not supported")
     if algorithm in _GRPO_ALGORITHMS:
         errors += _grpo_config_errors(config, algorithm)
     data_path = config.get("data_path", "")
@@ -421,10 +425,11 @@ def _thub_key_errors(config: dict[str, Any]) -> list[str]:
         k for k in config if str(k).replace("-", "_") in _THUB_CALLABLE_KEYS and config[k]
     )
     if callables:
-        # training-hub imports these as dotted module paths inside the training pod, which
-        # holds storage and MLflow credentials — arbitrary code, so not accepted from a request.
+        # Training imports these as dotted module paths (or runs the named file) inside the
+        # training pod, which holds storage and MLflow credentials — arbitrary code, so not
+        # accepted from a request.
         errors.append(
-            f"{', '.join(callables)} cannot be set on a job: training-hub would import"
+            f"{', '.join(callables)} cannot be set on a job: training would import or run"
             " arbitrary code. Built-in alternatives: reward_type (math or tool_call) for"
             " lora_grpo/grpo, loss_type for embedding_sft; for a custom classifier_sft"
             " architecture, use trust_remote_code with revision pinned to a commit."
@@ -995,11 +1000,15 @@ _GRPO_ANSWER_COLUMNS = ("ground_truth", "answer", "label", "category", "output")
 # TODO(multi-turn): accept multi-turn `messages` traces once they're supported.
 _GRPO_TOOL_CALL_FIELDS = {"question", "tools", "target_tool_name", "target_arguments"}
 
-# training-hub params it resolves by importing a dotted module path (arbitrary code). Rejected
-# for every algorithm, since any key reaches the training-hub YAML. The CLI's `"callable": True`
-# params plus classifier_sft's model_class/loss_fn, which it imports itself;
+# training-hub subcommands amortized doesn't support; rejected by _validate_training_data.
+_UNSUPPORTED_ALGORITHMS = frozenset({"gepa"})
+
+# training-hub params that make the training pod import or run arbitrary code. Rejected for
+# every algorithm, since any key reaches the training-hub YAML. The CLI's `"callable": True`
+# params, classifier_sft's model_class/loss_fn (which it imports itself), and sft's
+# chat_tmpl_path (instructlab-training runs that file as a module);
 # test_thub_callable_keys_cover_training_hub checks this against an installed training-hub.
-# gepa is not supported by amortized, so its callable params are not listed.
+# gepa is rejected outright (_UNSUPPORTED_ALGORITHMS), so its callable params are not listed.
 _THUB_CALLABLE_KEYS = frozenset(
     {
         # lora_grpo / grpo
@@ -1010,6 +1019,10 @@ _THUB_CALLABLE_KEYS = frozenset(
         "loss_fn",
         # classifier_sft
         "model_class",
+        # sft: passed through to instructlab-training's TrainingArgs, which loads the file with
+        # spec_from_file_location + exec_module during data processing (utils.py
+        # retrieve_chat_template). The drift test can't see it: it isn't in training-hub's CLI.
+        "chat_tmpl_path",
     }
 )
 

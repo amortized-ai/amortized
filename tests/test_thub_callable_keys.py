@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -13,11 +14,12 @@ import pytest
 from amortized.api import jobs as jobs_api
 from amortized.models import TrainingJobRequest
 
-# gepa is not supported by amortized, so its callable params are not checked.
-_EXCLUDED_ALGORITHMS = {"gepa"}
-# classifier_sft imports these itself (algorithms/classifier_sft.py `_resolve_dotted`); the CLI
-# passes them through as plain strings, so they are not marked "callable" in its param defs.
-_CLASSIFIER_SFT_DOTTED_KEYS = {"model_class", "loss_fn"}
+# gepa is rejected at the API (_UNSUPPORTED_ALGORITHMS), so its callable params are not checked.
+_EXCLUDED_ALGORITHMS = jobs_api._UNSUPPORTED_ALGORITHMS
+# Keys the CLI passes through as plain strings, so they are not marked "callable" in its param
+# defs: classifier_sft imports these itself (algorithms/classifier_sft.py `_resolve_dotted`), and
+# instructlab-training runs sft's chat_tmpl_path as a module (utils.py retrieve_chat_template).
+_NON_CLI_CODE_KEYS = {"model_class", "loss_fn", "chat_tmpl_path"}
 
 
 async def _errors(config: dict[str, Any]) -> list[str]:
@@ -36,6 +38,7 @@ def _rejected(errors: list[str], key: str) -> bool:
         ("classifier_sft", "model_class"),
         ("classifier_sft", "loss_fn"),
         ("lora_grpo", "reward_fn"),
+        ("sft", "chat_tmpl_path"),
         # Rejected regardless of algorithm: every extra key reaches the training-hub YAML.
         ("lora_sft", "model_class"),
         ("sft", "loss_fn"),
@@ -44,6 +47,21 @@ def _rejected(errors: list[str], key: str) -> bool:
 async def test_callable_key_rejected(algorithm: str, key: str) -> None:
     config = {"algorithm": algorithm, "model_name_or_path": "m", key: "os.system"}
     assert _rejected(await _errors(config), key)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("algorithm", ["gepa", "GEPA", " gepa "])
+async def test_gepa_rejected(algorithm: str) -> None:
+    # `thub gepa` imports evaluator, adapter and more as dotted paths; amortized doesn't support it.
+    config = {"algorithm": algorithm, "model_name_or_path": "m", "evaluator": "os.system"}
+    errors = await _errors(config)
+    assert any("is not supported" in e for e in errors)
+
+
+@pytest.mark.asyncio
+async def test_supported_algorithm_not_rejected_as_unsupported() -> None:
+    errors = await _errors({"algorithm": "sft", "model_name_or_path": "m"})
+    assert not any("is not supported" in e for e in errors)
 
 
 @pytest.mark.asyncio
@@ -60,6 +78,8 @@ def _load_training_hub_cli() -> ModuleType:
     training stack, so load the file on its own: works wherever training-hub is installed."""
     spec = importlib.util.find_spec("training_hub")
     if spec is None or not spec.submodule_search_locations:
+        if os.environ.get("CI"):
+            pytest.fail("training-hub is not installed; CI installs it for this test (ci.yml)")
         pytest.skip("training-hub is not installed")
     cli_path = Path(next(iter(spec.submodule_search_locations))) / "cli.py"
     cli_spec = importlib.util.spec_from_file_location("_training_hub_cli", cli_path)
@@ -82,5 +102,5 @@ def test_thub_callable_keys_cover_training_hub() -> None:
         if spec.get("callable")
     }
     assert callable_keys, "training-hub CLI param defs changed shape; update this test"
-    missing = (callable_keys | _CLASSIFIER_SFT_DOTTED_KEYS) - jobs_api._THUB_CALLABLE_KEYS
+    missing = (callable_keys | _NON_CLI_CODE_KEYS) - jobs_api._THUB_CALLABLE_KEYS
     assert not missing, f"add to _THUB_CALLABLE_KEYS: {sorted(missing)}"

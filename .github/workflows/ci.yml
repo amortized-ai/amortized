@@ -44,6 +44,18 @@ jobs:
       - name: Install dependencies
         run: uv pip install --system -e '.[dev]'
 
+      # tests/test_thub_callable_keys.py checks _THUB_CALLABLE_KEYS against training-hub's CLI
+      # param defs. Install the version the training image pins, so bumping it there re-runs
+      # the check; --no-deps is enough because the test loads only training_hub/cli.py.
+      - name: Install training-hub for the callable-keys drift test
+        run: |
+          version=$(grep -oP 'training-hub\[[^]]*\]==\K[0-9][0-9A-Za-z.]*' containers/training/Dockerfile | sort -u)
+          if [ "$(printf '%s\n' "$version" | grep -c .)" -ne 1 ]; then
+            echo "::error::expected one training-hub pin in containers/training/Dockerfile, got: '$version'"
+            exit 1
+          fi
+          uv pip install --system --no-deps "training-hub==$version"
+
       - name: Lint
         run: ruff check src/ tests/
 
