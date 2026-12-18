@@ -147,8 +147,8 @@ class TestGRPOBuild:
         assert parsed["n_gpus"] == 2
         # The persisted config keeps the real source so clones re-download the dataset.
         assert result.resolved_config["data_path"] == "/amortized/work/data/generated_data"
-        # Exported like lora_sft: only the last verl adapter dir becomes model/, after its
-        # adapter_config.json is given the base model.
+        # The last verl adapter is given its base model, merged into it, and the merged
+        # weights become model/hf_format/final/; the adapter itself goes to adapter/.
         [post] = result.post_commands
         assert post.startswith(
             "ADAPTER=$(ls -d /amortized/work/output/checkpoints/global_step_*/actor/lora_adapter"
@@ -156,8 +156,13 @@ class TestGRPOBuild:
         )
         assert post.endswith(
             ' "$ADAPTER" m && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
-            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a model'
+            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a adapter'
+            ' && python3 /amortized/merge_lora.py "$ADAPTER"'
+            " /amortized/work/merged_export/hf_format/final"
+            " && mlflow artifacts log-artifacts -l /amortized/work/merged_export"
+            " -r $MLFLOW_RUN_ID -a model"
         )
+        assert "merge_lora.py" in files
         assert files["strip_vision_lora.py"] == (ASSETS / "strip_vision_lora.py").read_text()
 
     @pytest.mark.asyncio
@@ -206,6 +211,45 @@ class TestGRPOBuild:
         (tmp_path / "adapter_config.json").write_text(json.dumps({"base_model_name_or_path": None}))
         with pytest.raises(SystemExit, match="no base_model_name_or_path"):
             _asset(ASSETS / "merge_lora.py")._base_model_id(str(tmp_path))
+
+    @pytest.mark.parametrize(
+        ("config", "tried"),
+        [
+            # Gemma 3 keeps its vision config: vLLM needs the processor to serve it.
+            ({"vision_config": {}}, ["AutoProcessor"]),
+            # Qwen3.5 saves text-only; a processor would send verl down the vision rope path.
+            ({"architectures": ["Qwen3_5ForCausalLM"]}, ["AutoTokenizer"]),
+        ],
+    )
+    def test_merge_lora_saves_processor_only_for_multimodal_checkpoints(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        config: dict[str, Any],
+        tried: list[str],
+    ) -> None:
+        import sys
+        from types import SimpleNamespace
+
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        loaded: list[str] = []
+
+        def loader(name: str) -> SimpleNamespace:
+            def from_pretrained(source: str, **_: Any) -> SimpleNamespace:
+                loaded.append(name)
+                return SimpleNamespace(save_pretrained=lambda out: None)
+
+            return SimpleNamespace(from_pretrained=from_pretrained)
+
+        transformers = SimpleNamespace(
+            AutoProcessor=loader("AutoProcessor"), AutoTokenizer=loader("AutoTokenizer")
+        )
+        monkeypatch.setitem(sys.modules, "transformers", transformers)
+
+        _asset(ASSETS / "merge_lora.py")._save_processing_class(
+            "/adapter", "org/base", str(tmp_path), None, {}
+        )
+        assert loaded == tried
 
     @pytest.mark.asyncio
     async def test_math_hf_dataset_id_is_converted(self) -> None:
@@ -578,18 +622,15 @@ class TestGRPOApiChecks:
         errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
         assert not any("backend" in e for e in errors)
 
-    # TODO(#600): remove once lora_grpo from a parent model can be evaluated.
     @pytest.mark.asyncio
-    async def test_lora_grpo_from_training_parent_rejected(self) -> None:
+    async def test_lora_grpo_from_training_parent_accepted(self) -> None:
+        # #600: a LoRA child of a parent job exports merged full weights, so eval can load it.
         from amortized.api import jobs as jobs_api
 
-        config = {"algorithm": "lora_grpo", "training_job_id": "parent-job"}
-        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
-        assert any("training_job_id is not supported for lora_grpo" in e for e in errors)
-
-        config["algorithm"] = "grpo"
-        errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
-        assert not any("training_job_id" in e for e in errors)
+        for algorithm in ("lora_grpo", "grpo"):
+            config = {"algorithm": algorithm, "training_job_id": "parent-job"}
+            errors = await jobs_api._validate_training_data(config, "", None)  # type: ignore[arg-type]
+            assert not any("training_job_id" in e for e in errors)
 
 
 # The math demo config (Qwen3.5-2B on MATH-500): no SDG job or upload needed.
@@ -1001,7 +1042,7 @@ class TestStripVisionLora:
         module = self._module()
         loaded: list[str] = []
 
-        def fake_names(base_id: str) -> set[str]:
+        def fake_names(base_id: str, **_: object) -> set[str]:
             loaded.append(base_id)
             return _TEXT_MODULES
 
@@ -1010,6 +1051,74 @@ class TestStripVisionLora:
 
         assert module.main(str(tmp_path)) == len(_VISION)
         assert loaded == ["Qwen/Qwen3.5-2B"]
+
+    def test_main_passes_loading_options(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        module = self._module()
+        seen: list[dict] = []
+
+        def fake_names(base_id: str, **kwargs: object) -> set[str]:
+            seen.append(kwargs)
+            return _TEXT_MODULES
+
+        monkeypatch.setattr(module, "text_model_module_names", fake_names)
+        _write_adapter(tmp_path, _TEXT, [])
+
+        module.main(str(tmp_path))
+        module.main(str(tmp_path), trust_remote_code=True, revision="abc")
+        assert seen == [
+            {"trust_remote_code": False, "revision": None},
+            {"trust_remote_code": True, "revision": "abc"},
+        ]
+
+    @pytest.mark.parametrize(
+        ("trust", "revision", "auto_map", "pin"),
+        [
+            (True, "abc", {"AutoModelForCausalLM": "m.C"}, {"code_revision": "abc"}),
+            (False, "abc", {"AutoModelForCausalLM": "m.C"}, {}),
+            (True, None, {"AutoModelForCausalLM": "m.C"}, {}),
+            # A built-in model's constructor rejects code_revision.
+            (True, "abc", None, {}),
+            (True, "abc", {"AutoTokenizer": "t.T"}, {}),
+        ],
+    )
+    def test_remote_model_code_is_pinned_to_the_revision(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        trust: bool,
+        revision: str | None,
+        auto_map: dict[str, str] | None,
+        pin: dict[str, str],
+    ) -> None:
+        import contextlib
+        import sys
+        from types import SimpleNamespace
+
+        calls: dict[str, dict[str, Any]] = {}
+
+        def from_pretrained(base_id: str, **kwargs: Any) -> Any:
+            calls["config"] = kwargs
+            return SimpleNamespace(auto_map=auto_map)
+
+        def from_config(config: Any, **kwargs: Any) -> Any:
+            calls["model"] = kwargs
+            return SimpleNamespace(named_modules=lambda: iter([("lm_head", None)]))
+
+        transformers = SimpleNamespace(
+            AutoConfig=SimpleNamespace(from_pretrained=from_pretrained),
+            AutoModelForCausalLM=SimpleNamespace(from_config=from_config),
+        )
+        torch = SimpleNamespace(device=lambda _: contextlib.nullcontext())
+        monkeypatch.setitem(sys.modules, "transformers", transformers)
+        monkeypatch.setitem(sys.modules, "torch", torch)
+
+        names = self._module().text_model_module_names(
+            "org/m", trust_remote_code=trust, revision=revision
+        )
+        assert names == {"lm_head"}
+        assert calls["config"] == {"trust_remote_code": trust, "revision": revision}
+        assert calls["model"] == {"trust_remote_code": trust, **pin}
 
     def test_main_requires_base_model(self, tmp_path: Path) -> None:
         _write_adapter(tmp_path, _TEXT, [])

@@ -18,9 +18,10 @@ Two modes:
 Training Hub exports of VLM text backbones (e.g. Qwen3.5) carry a bare
 text config that stock vLLM cannot serve; those are handled through
 serve_vllm.py + patch_model_config.py (delivered as config files), same
-as the removed standalone serve jobs did. lora_sft exports carry only
-the PEFT adapter; merge_lora.py merges it into the base model before
-serving.
+as the removed standalone serve jobs did. LoRA runs merge their adapter
+during training and export model/hf_format/ like full fine-tunes; older
+LoRA runs exported only the PEFT adapter, which merge_lora.py merges into
+the base model before serving.
 """
 
 from __future__ import annotations

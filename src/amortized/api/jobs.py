@@ -279,7 +279,18 @@ async def _validate_training_data(
             "algorithm is a required property — provide it (sft, lora_sft, osft, dpo, grpo, "
             "lora_grpo, kto, gkd), or pass the entire config as a single config_json string"
         )
-    if config.get("trust_remote_code") and not _COMMIT_SHA.fullmatch(
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    if ALGO_ALIASES.get(algorithm, algorithm) == "lora_sft" and (
+        str(config.get("revision") or "").strip() or config.get("trust_remote_code")
+    ):
+        # training-hub 0.12.1's lora_sft (Unsloth) loads the default branch whatever the
+        # revision, so a pinned revision can't be honored in training or matched by the export
+        # merge; trust_remote_code needs one (below), so it goes too.
+        errors.append(
+            "lora_sft doesn't support revision or trust_remote_code: training-hub's lora_sft"
+            " loads the model's default branch, so the requested commit wouldn't be used"
+        )
+    elif config.get("trust_remote_code") and not _COMMIT_SHA.fullmatch(
         str(config.get("revision") or "").strip()
     ):
         # Remote code runs inside the training pod, which holds storage and MLflow
@@ -291,7 +302,6 @@ async def _validate_training_data(
             " job runs)"
         )
     errors += _thub_key_errors(config)
-    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
     if algorithm.lower() in _UNSUPPORTED_ALGORITHMS:
         # `thub gepa` imports several params as dotted module paths (evaluator, adapter, ...);
         # amortized doesn't support gepa, so reject it rather than track its keys.
@@ -454,14 +464,6 @@ def _grpo_config_errors(config: dict[str, Any], algorithm: str) -> list[str]:
         errors.append(
             f"backend {backend!r} is not supported for {algorithm}: only the verl"
             " backend is available (remove `backend` or set it to 'verl')"
-        )
-    if algorithm == "lora_grpo" and str(config.get("training_job_id") or "").strip():
-        # TODO(#600): the adapter's base would be the parent model merged inside the training
-        # pod, which no later eval job can load. Drop this once that model is exported.
-        errors.append(
-            "training_job_id is not supported for lora_grpo yet: the adapter's base would be"
-            " the parent model as merged inside the training pod, which eval cannot load."
-            " Start lora_grpo from a Hugging Face model (model_name_or_path) instead."
         )
     return errors
 

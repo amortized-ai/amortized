@@ -3,6 +3,7 @@
 import json
 import os
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
@@ -318,6 +319,28 @@ class TestUpstreamDependencyPrecondition:
             "/api/v1/jobs/training/validate", json={**body, "revision": "a" * 40}
         )
         assert resp.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"revision": "a" * 40},
+            {"trust_remote_code": True, "revision": "a" * 40},
+            {"trust_remote_code": True},
+        ],
+    )
+    @pytest.mark.parametrize("algorithm", ["lora_sft", "lora-sft", "qlora"])
+    async def test_lora_sft_rejects_revision_and_remote_code(
+        self, client: httpx.AsyncClient, algorithm: str, options: dict[str, Any]
+    ) -> None:
+        # training-hub's lora_sft loads the default branch whatever the revision, so the
+        # export merge couldn't load the weights the adapter was trained on.
+        body = {**TRAINING_BODY, "algorithm": algorithm, **options}
+        resp = await client.post("/api/v1/jobs/training/validate", json=body)
+        assert resp.status_code == 422
+        detail = str(resp.json())
+        assert "lora_sft doesn't support revision or trust_remote_code" in detail
+        assert "requires revision" not in detail
 
     @pytest.mark.asyncio
     async def test_training_rejects_parent_and_data_run_together(

@@ -58,8 +58,9 @@ async def fetch_document_chunks(document_id: str) -> list[str]:
 async def is_lora_export(run_id: str) -> bool:
     """True when the training run's model artifacts are a bare PEFT adapter.
 
-    lora_sft saves adapter_config.json/adapter_model.safetensors at the top
-    of model/ and no merged hf_format export; every other algorithm exports
+    LoRA runs from before the merge-after-training export saved
+    adapter_config.json/adapter_model.safetensors at the top of model/ and
+    no merged hf_format export; everything else exports
     model/hf_format/<step>/. Detection is by artifact listing, not the
     parent job's algorithm field, so any peft-style export is handled.
     """
@@ -134,6 +135,52 @@ async def validate_training_parent(
     return parent, run_id
 
 
+def merge_lora_load_args(config: dict[str, Any]) -> str:
+    """merge_lora.py's model-loading flags, from the config of the job that trained the adapter.
+
+    The base model must load the way training loaded it. training-hub 0.12.1's lora_grpo (verl)
+    uses neither trust_remote_code nor revision, and lora_sft (Unsloth) uses trust_remote_code
+    but loads the default branch whatever the revision; merging onto another revision would put
+    the adapter on weights it wasn't trained on.
+
+    A lora_sft job with trust_remote_code can't be merged safely: loading the default branch
+    would run unreviewed remote code, and loading the pinned revision would put the adapter on
+    weights training didn't load. The API rejects such jobs now, but older ones are refused here.
+    """
+    from amortized.jobs.base import JobBuildError
+    from amortized.jobs.training import ALGO_ALIASES  # training imports this module
+
+    algorithm = str(config.get("algorithm") or "").strip().replace("-", "_")
+    algorithm = ALGO_ALIASES.get(algorithm, algorithm)
+    if algorithm == "lora_grpo":
+        return ""
+    if algorithm == "lora_sft":
+        if config.get("trust_remote_code"):
+            raise JobBuildError(
+                "can't merge a lora_sft adapter trained with trust_remote_code: training loaded"
+                " the model's default branch, so the merge can't load the same code and weights"
+                " from a pinned revision"
+            )
+        return ""
+    args = ""
+    if config.get("trust_remote_code"):
+        args += " --trust-remote-code"
+    revision = str(config.get("revision") or "").strip()
+    if revision:
+        args += f" --revision {shlex.quote(revision)}"
+    return args
+
+
+def _job_config(job: dict[str, Any]) -> dict[str, Any]:
+    config = job.get("config") or {}
+    if isinstance(config, str):
+        try:
+            config = json.loads(config)
+        except ValueError:
+            return {}
+    return config if isinstance(config, dict) else {}
+
+
 async def resolve_training_model(
     config: dict[str, Any],
     *,
@@ -144,9 +191,10 @@ async def resolve_training_model(
     Returns (served_model_name, model_path, pre_commands). model_path is the
     in-container directory the model checkpoint ends up in.
 
-    LoRA adapters are merged into the base model (merge-then-full-train)
-    because vLLM cannot serve bare adapters; for training resume the same
-    merge semantics apply. Non-LoRA checkpoints use the last step directly.
+    Checkpoints in model/hf_format/ (every algorithm, including LoRA runs,
+    which merge their adapter after training) use the last step directly.
+    Runs from before that exported only a LoRA adapter; it is merged into
+    the base model here, because vLLM cannot serve bare adapters.
 
     When *skip_display_name* is True the served_model_name resolution is
     skipped (returns ``""``), avoiding a wasted MLflow round-trip when
@@ -167,7 +215,8 @@ async def resolve_training_model(
             f"mlflow artifacts download -r {shlex.quote(run_id)} -a model"
             f" -d {shlex.quote(local_dir)}",
             "python3 /amortized/merge_lora.py"
-            f" {shlex.quote(local_dir)}/model {shlex.quote(local_dir)}/merged",
+            f" {shlex.quote(local_dir)}/model {shlex.quote(local_dir)}/merged"
+            + merge_lora_load_args(_job_config(parent)),
             f"python3 /amortized/patch_model_config.py {shlex.quote(local_dir)}/merged",
         ]
         model_path = f"{local_dir}/merged"

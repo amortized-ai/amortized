@@ -12,6 +12,7 @@ from amortized.backends import Resources
 from amortized.core.mlflow_client import MLflowClient
 from amortized.jobs.base import JobBuildResult
 from amortized.jobs.common import (
+    merge_lora_load_args,
     resolve_training_model,
     set_mlflow_run_tag,
     training_display_name,
@@ -64,6 +65,14 @@ _TRAINING_HUB_SKIP_KEYS = {
 }
 
 _GRPO_ALGORITHMS = ("lora_grpo", "grpo")
+_LORA_ALGORITHMS = ("lora_sft", "lora_grpo")
+
+# Rewrites an adapter's base_model_name_or_path, the model merge_lora.py loads the adapter onto.
+_SET_ADAPTER_BASE = (
+    "import json, sys; p = sys.argv[1] + '/adapter_config.json'; c = json.load(open(p));"
+    " c['base_model_name_or_path'] = sys.argv[2]; json.dump(c, open(p, 'w'), indent=2)"
+)
+_MERGED_EXPORT_DIR = "/amortized/work/merged_export"
 
 # Args `thub grpo` (full fine-tuning, verl only) raises on; the LoRA ones are rejected by the
 # API, the rest are lora_grpo/ART-only settings that would otherwise abort the run at startup.
@@ -222,6 +231,10 @@ async def build(
 
     model_pre_commands: list[str] = []
     resume_parent: dict[str, Any] | None = None
+    # The parent model as resolved inside the pod (downloaded, merged if LoRA): the base a LoRA
+    # child's adapter is merged into after training. config["model_name_or_path"] is reset to
+    # the parent's original HF base below, for lineage.
+    parent_model_path = ""
     resume_run_id = ""
     if config.get("training_job_id"):
         resume_parent, resume_run_id = await validate_training_parent(config)
@@ -231,11 +244,8 @@ async def build(
         config = dict(config)
         if any("merge_lora.py" in cmd for cmd in model_pre_commands):
             logger.warning(
-                "Resuming from a LoRA parent: the adapter will be merged"
-                " into the base model and training will continue on full"
-                " weights (merge-then-full-train). To continue training"
-                " the adapter instead, start a new lora_sft job with the"
-                " same base model."
+                "Resuming from a LoRA parent exported as a bare adapter: it will be merged"
+                " into its base model before training, which continues on the merged weights."
             )
         if model_path.startswith("$"):
             resolved_path = "/amortized/work/served_model/checkpoint"
@@ -244,6 +254,8 @@ async def build(
             )
             model_path = resolved_path
         config["model_name_or_path"] = model_path
+        parent_model_path = model_path
+    if config.get("training_job_id") or algorithm in _LORA_ALGORITHMS:
         assets_dir = os.path.join(os.path.dirname(__file__), "assets")
         for asset in ("merge_lora.py", "patch_model_config.py"):
             with open(os.path.join(assets_dir, asset)) as f:
@@ -319,29 +331,46 @@ async def build(
     post_cmd = (
         f"mlflow artifacts log-artifacts -l {shlex.quote(output_dir)} -r $MLFLOW_RUN_ID -a model"
     )
-    if algorithm == "lora_grpo":
-        # Export like lora_sft: only the final PEFT adapter at the top of model/, so
-        # is_lora_export() + merge_lora.py serve/eval it. verl's checkpoints/ also holds FSDP
-        # model/optimizer shards per save, which must not be uploaded.
-        # verl writes adapter_config.json with base_model_name_or_path: null, and merge_lora.py
-        # loads the base from that field, so record the model the adapter was trained on.
-        adapters = shlex.quote(output_dir) + "/checkpoints/global_step_*/actor/lora_adapter"
-        set_base = (
-            "import json, sys; p = sys.argv[1] + '/adapter_config.json'; c = json.load(open(p));"
-            " c['base_model_name_or_path'] = sys.argv[2]; json.dump(c, open(p, 'w'), indent=2)"
+    if algorithm in _LORA_ALGORITHMS:
+        # Every LoRA run exports full weights, merged here into the model it trained on, as
+        # model/hf_format/final/ (the layout full fine-tunes export), so eval and resume load
+        # it directly. That model may exist only in this pod (a parent job resolved by the
+        # pre-commands, #600). The bare adapter is kept under adapter/.
+        base_model = parent_model_path or str(config.get("model_name_or_path") or "")
+        if algorithm == "lora_grpo":
+            # verl keeps a PEFT adapter per save; the last one is the trained adapter. Its
+            # checkpoints/ also hold FSDP model/optimizer shards, which must not be uploaded.
+            adapters = shlex.quote(output_dir) + "/checkpoints/global_step_*/actor/lora_adapter"
+            adapter = '"$ADAPTER"'
+            export_steps = [
+                f'ADAPTER=$(ls -d {adapters} | sort -V | tail -1) && test -n "$ADAPTER"'
+            ]
+        else:
+            adapter = shlex.quote(output_dir)
+            export_steps = []
+        # merge_lora.py (and strip_vision_lora.py) load the base named in adapter_config.json.
+        # verl writes it as null, and lora_sft writes the path it loaded, so set it explicitly.
+        export_steps.append(
+            f"python3 -c {shlex.quote(_SET_ADAPTER_BASE)} {adapter} {shlex.quote(base_model)}"
         )
-        base_model = str(config.get("model_name_or_path") or "")
-        # verl puts LoRA on every linear layer, including a multimodal checkpoint's vision
-        # tower (e.g. Qwen3.5), which text-only GRPO never trains and text-only merges reject.
-        assets_dir = os.path.join(os.path.dirname(__file__), "assets")
-        with open(os.path.join(assets_dir, "strip_vision_lora.py")) as f:
-            config_files["strip_vision_lora.py"] = f.read()
-        post_cmd = (
-            f'ADAPTER=$(ls -d {adapters} | sort -V | tail -1) && test -n "$ADAPTER"'
-            f' && python3 -c {shlex.quote(set_base)} "$ADAPTER" {shlex.quote(base_model)}'
-            ' && python3 /amortized/strip_vision_lora.py "$ADAPTER"'
-            ' && mlflow artifacts log-artifacts -l "$ADAPTER" -r $MLFLOW_RUN_ID -a model'
-        )
+        if algorithm == "lora_grpo":
+            # verl puts LoRA on every linear layer, including a multimodal checkpoint's vision
+            # tower (e.g. Qwen3.5), which text-only GRPO never trains and text-only merges reject.
+            assets_dir = os.path.join(os.path.dirname(__file__), "assets")
+            with open(os.path.join(assets_dir, "strip_vision_lora.py")) as f:
+                config_files["strip_vision_lora.py"] = f.read()
+            export_steps.append(
+                f"python3 /amortized/strip_vision_lora.py {adapter}" + merge_lora_load_args(config)
+            )
+        # The adapter is uploaded before the merge, so a failed merge (an architecture
+        # merge_lora.py can't load, OOM, an adapter that learned nothing) still keeps it.
+        export_steps += [
+            f"mlflow artifacts log-artifacts -l {adapter} -r $MLFLOW_RUN_ID -a adapter",
+            f"python3 /amortized/merge_lora.py {adapter} {_MERGED_EXPORT_DIR}/hf_format/final"
+            + merge_lora_load_args(config),
+            f"mlflow artifacts log-artifacts -l {_MERGED_EXPORT_DIR} -r $MLFLOW_RUN_ID -a model",
+        ]
+        post_cmd = " && ".join(export_steps)
     elif algorithm == "grpo":
         # Full GRPO checkpoints are FSDP shards only (training-hub doesn't save HF weights), so
         # merge the last one into model/hf_format/<step>/ — the sft/osft layout that eval,
