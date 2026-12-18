@@ -33,8 +33,9 @@ if helm pull "$OCI_REPO/amortized" --version "$VERSION" -d "$WORK/published" 2>"
   tar -xzf "$PUBLISHED" -C "$WORK/published-x"
   # helm package rewrites Chart.yaml, and the published one may come from another helm
   # version, so compare its fields as printed by this helm.
-  if (cd "$WORK" && diff -rq -x Chart.yaml new-x published-x) \
-    && diff <(helm show chart "$NEW") <(helm show chart "$PUBLISHED"); then
+  helm show chart "$NEW" > "$WORK/new-x/amortized/Chart.yaml"
+  helm show chart "$PUBLISHED" > "$WORK/published-x/amortized/Chart.yaml"
+  if (cd "$WORK" && diff -rq new-x published-x); then
     echo "Chart $VERSION is already published with the same content; nothing to push."
     exit 0
   fi
