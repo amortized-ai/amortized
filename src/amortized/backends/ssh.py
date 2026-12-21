@@ -58,15 +58,14 @@ class SSHBackend:
     async def _connect(self) -> Any:
         import asyncssh
 
-        kwargs: dict[str, object] = {
-            "host": self._host,
-            "known_hosts": None,
-        }
-        if self._user:
-            kwargs["username"] = self._user
-        if self._key_path:
-            kwargs["client_keys"] = [self._key_path]
-        return await asyncssh.connect(**kwargs)
+        # asyncssh uses () for "not set" (its own default), so an unset user or key keeps
+        # asyncssh's defaults (local username, default key files).
+        return await asyncssh.connect(
+            self._host,
+            known_hosts=None,
+            username=self._user or (),
+            client_keys=[self._key_path] if self._key_path else (),
+        )
 
     async def submit(self, spec: JobSpec) -> BackendHandle:
         remote_dir = f"{self._remote_base_dir}/{spec.job_id}"
