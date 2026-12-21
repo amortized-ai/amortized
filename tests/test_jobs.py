@@ -343,6 +343,35 @@ class TestUpstreamDependencyPrecondition:
         assert "requires revision" not in detail
 
     @pytest.mark.asyncio
+    async def test_lora_sft_rejects_effective_batch_not_divisible_by_grad_accum(
+        self, client: httpx.AsyncClient
+    ) -> None:
+        # training-hub >= 0.12.2's lora_sft raises on it in the pod; reject it at validation.
+        body = {**TRAINING_BODY, "algorithm": "lora_sft", "effective_batch_size": 10,
+                "gradient_accumulation_steps": 4}
+        resp = await client.post("/api/v1/jobs/training/validate", json=body)
+        assert resp.status_code == 422
+        detail = str(resp.json())
+        assert "must be divisible by gradient_accumulation_steps (4)" in detail
+        assert "Try effective_batch_size=8 or 12" in detail
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"effective_batch_size": 12, "gradient_accumulation_steps": 4},
+            {"effective_batch_size": 7},
+            {"gradient_accumulation_steps": 3},
+        ],
+    )
+    async def test_lora_sft_accepts_divisible_or_default_batch(
+        self, client: httpx.AsyncClient, options: dict[str, Any]
+    ) -> None:
+        body = {**TRAINING_BODY, "algorithm": "lora_sft", **options}
+        resp = await client.post("/api/v1/jobs/training/validate", json=body)
+        assert "must be divisible by gradient_accumulation_steps" not in str(resp.json())
+
+    @pytest.mark.asyncio
     async def test_training_rejects_parent_and_data_run_together(
         self, client: httpx.AsyncClient
     ) -> None:

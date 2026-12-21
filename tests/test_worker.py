@@ -524,6 +524,24 @@ class TestTrainingHubConfig:
         assert eff(effective_batch_size=32, per_device_train_batch_size=1) == 32
         assert eff() == 8
 
+    @pytest.mark.parametrize(
+        ("grad_accum", "expected"), [(1, 8), (2, 8), (3, 6), (4, 8), (5, 5), (8, 8), (16, 16)]
+    )
+    def test_thub_config_yaml_lora_sft_default_batch_divisible_by_grad_accum(
+        self, grad_accum: int, expected: int
+    ) -> None:
+        # Without a per-device batch, the default of 8 rounds down to a multiple of grad-accum
+        # (at least one sample per step): training-hub >= 0.12.2 rejects an effective batch
+        # grad-accum doesn't divide, and 0.12.1 trained exactly this (it floor-divided).
+        from amortized.jobs.training import _training_hub_config_yaml
+
+        parsed = yaml.safe_load(_training_hub_config_yaml("lora_sft", {
+            "algorithm": "lora_sft", "model_name_or_path": "m", "data_path": "/d",
+            "gradient_accumulation_steps": grad_accum,
+        }))
+        assert parsed["effective_batch_size"] == expected
+        assert parsed["effective_batch_size"] % grad_accum == 0
+
     def test_thub_config_yaml_lora_sft_multi_gpu_enables_model_splitting(self) -> None:
         from amortized.jobs.training import _training_hub_config_yaml
 

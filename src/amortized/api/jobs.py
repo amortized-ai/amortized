@@ -264,6 +264,31 @@ def _locked_dependency_check(
 _COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
 
 
+def _lora_sft_batch_errors(config: dict[str, Any]) -> list[str]:
+    """training-hub's lora_sft (>= 0.12.2) rejects an effective_batch_size that
+    gradient_accumulation_steps doesn't divide; catch it here rather than in the pod."""
+    effective = config.get("effective_batch_size")
+    if effective is None:
+        return []
+    try:
+        effective_int = int(effective)
+        grad_accum = int(config.get("gradient_accumulation_steps") or 1)
+    except (TypeError, ValueError):
+        return [f"effective_batch_size must be an integer, got {effective!r}"]
+    if effective_int < 1:
+        return [f"effective_batch_size must be at least 1, got {effective_int}"]
+    if grad_accum < 1 or effective_int % grad_accum == 0:
+        return []
+    lower = effective_int // grad_accum * grad_accum
+    upper = lower + grad_accum
+    suggested = f"{lower} or {upper}" if lower else str(upper)
+    return [
+        f"lora_sft: effective_batch_size ({effective_int}) must be divisible by"
+        f" gradient_accumulation_steps ({grad_accum}). Try effective_batch_size={suggested},"
+        " or set per_device_train_batch_size instead."
+    ]
+
+
 async def _validate_training_data(
     config: dict[str, Any],
     parent_job_id: str,
@@ -308,6 +333,8 @@ async def _validate_training_data(
         errors.append(f"algorithm {algorithm} is not supported")
     if algorithm in _GRPO_ALGORITHMS:
         errors += _grpo_config_errors(config, algorithm)
+    if ALGO_ALIASES.get(algorithm, algorithm) == "lora_sft":
+        errors += _lora_sft_batch_errors(config)
     data_path = config.get("data_path", "")
     data_run_id = str(config.get("data_run_id", "") or "")
 

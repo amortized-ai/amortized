@@ -124,13 +124,16 @@ def _training_hub_config_yaml(algorithm: str, config: dict[str, Any]) -> str:
         # `thub lora-sft` is one process even on several GPUs (model splitting, not data
         # parallel), so it runs micro = effective_batch_size // gradient_accumulation_steps.
         # Derive effective from per-device x grad-accum so the caller's per-device batch is
-        # what actually runs; without one, keep the established default of 8.
+        # what actually runs; without one, keep the established default of 8, rounded down to
+        # a multiple of grad-accum (at least one sample per step). training-hub >= 0.12.2
+        # rejects an effective batch that grad-accum doesn't divide; 0.12.1 floor-divided it,
+        # so this is the batch those runs actually trained with.
         micro = thub_config.pop("micro_batch_size", None)
         grad_accum = int(thub_config.get("gradient_accumulation_steps") or 1)
         if micro is not None:
             thub_config.setdefault("effective_batch_size", int(micro) * grad_accum)
         else:
-            thub_config.setdefault("effective_batch_size", 2 * 4)
+            thub_config.setdefault("effective_batch_size", max(1, 8 // grad_accum) * grad_accum)
         thub_config.setdefault("max_seq_len", 2048)
         # `thub lora-sft` runs as a single process (no torchrun), so with nproc_per_node > 1 the
         # extra GPUs would sit idle. enable_model_splitting shards the model across all visible
