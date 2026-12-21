@@ -1,7 +1,7 @@
 # Training container — universal (all algorithms, CUDA-enabled)
 # Supports: lora_sft, lora_grpo (verl), sft, osft, dpo, kto, gkd, gepa, embedding_sft, classifier_sft
 #
-# Built from the official training-hub v0.12.1 release (PyPI) — ships the CLI (#103),
+# Built from the official training-hub v0.12.2 release (PyPI) — ships the CLI (#103),
 # parquet/CSV support (#151), the embedding-sft subcommand (#152), the embedding_sft
 # parquet int-label fix (#154), sft parquet/CSV support via the shared
 # ensure_messages_jsonl conversion (#155), the classifier_sft decision/classification-head
@@ -45,7 +45,7 @@ ENV PIP_EXTRA_INDEX_URL=https://download.pytorch.org/whl/cu130
 # Skip lora extra — it pulls unsloth which caps transformers<5
 # --ignore-installed needed to bypass distutils system packages
 RUN pip install --no-cache-dir --ignore-installed --break-system-packages \
-    "training-hub[grpo,gepa,embedding]==0.12.1"
+    "training-hub[grpo,gepa,embedding]==0.12.2"
 
 # CUDA kernels from training-hub's [cuda] extra. flash-attn is prebuilt for torch 2.14 in the verl
 # wheelhouse (PyPI has only the sdist); mamba-ssm / causal-conv1d are built at the end.
@@ -61,7 +61,7 @@ RUN echo 'flash-attn @ https://github.com/verl-project/verl-wheelhouse/releases/
 
 # Reinstall training-hub cleanly (first install with --ignore-installed may be partial)
 RUN pip install --no-cache-dir --force-reinstall --no-deps --break-system-packages \
-    "training-hub[grpo,gepa,embedding]==0.12.1"
+    "training-hub[grpo,gepa,embedding]==0.12.2"
 
 # Extend the constraints file for the HF/NLP stack. vLLM below installs with --ignore-installed,
 # which re-resolves transformers against vLLM's own (looser) range (<5.23); this holds it at
@@ -152,7 +152,7 @@ print(f'vllm {version('vllm')}'); \
 print(f'verl {verl.__version__}'); \
 print(f'sentence-transformers {sentence_transformers.__version__}'); \
 print(f'huggingface-hub {huggingface_hub.__version__}'); \
-assert thv == '0.12.1', f'expected training-hub 0.12.1, got {thv}'; \
+assert thv == '0.12.2', f'expected training-hub 0.12.2, got {thv}'; \
 assert torch.__version__.startswith('2.14.0'), f'expected torch 2.14.0, got {torch.__version__}'; \
 assert version('vllm') == '0.34.0', f'expected vllm 0.34.0, got {version('vllm')}'; \
 assert transformers.__version__ == '5.18.0', f'expected transformers 5.18.0, got {transformers.__version__}'; \
